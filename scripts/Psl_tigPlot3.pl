@@ -2519,7 +2519,7 @@ my $hnrblock = {};
 while(my $line = <$fh>){
 	$line =~ s/\n//;
 	$line =~ s/\r//;
-	$line =~ s/unanchored_scaffolds/chr00/;
+#	$line =~ s/unanchored_scaffolds/chr00/;
 	push(@PSLdata, $line);
 	
 	my @A = split(/\t/, $line);

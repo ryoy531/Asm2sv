@@ -12,23 +12,31 @@ my $rfile = shift;
 my $afile = shift;
 my $limit_len = shift;
 
-if(! $bin_matcher || ! -e $bin_matcher){
-	die;
+my $err = 0;
+if(! $bin_matcher || ($bin_matcher !~ /singularity,exec/ && ! -e $bin_matcher) ){
+	$err++;
 }
 if(! $aseq || ! -e $aseq){
-	die;
+	$err++;
 }
 if(! $bseq || ! -e $bseq){
-	die;
+	$err++;
 }
 if(! $rfile){
-	die;
+	$err++;
 }
 if(! $afile){
-	die;
+	$err++;
+}
+if($err > 0){
+	exit(1);
 }
 if(! defined $limit_len){
 	$limit_len = 100;
+}
+
+if($bin_matcher && $bin_matcher =~ /singularity,exec/){
+	$bin_matcher =~ s/,/ /g;
 }
 
 my $alen = Len_fasta($aseq);
@@ -39,11 +47,13 @@ if($alen < $limit_len || $blen < $limit_len){
 	close $rfh;
 }
 else{
+	print "\n#============================================================\n";
 	print "! $alen bp | $blen bp\n";
 	
-	my $cmd = "$bin_matcher -asequence $aseq -bsequence $bseq -outfile $rfile > /dev/null 2>&1";
+#	my $cmd = "$bin_matcher -asequence $aseq -bsequence $bseq -outfile $rfile > /dev/null 2>&1";
+	my $cmd = "$bin_matcher -asequence $aseq -bsequence $bseq -outfile $rfile";
 	if(system($cmd) != 0){
-		print "! matcher failed | $aseq vs $bseq\n";
+		print "! matcher failed | cmd=[$cmd] | $aseq vs $bseq\n";
 	#	Rm($aseq);
 	#	Rm($bseq);
 		die;
@@ -69,67 +79,98 @@ if($file && -e $file){
 	open(my $fh, "<", $file);
 	my $sw0 = 0;
 	my $sw1 = 0;
-	my $sw2 = 0;
+	my $cnt = 0;
 	my @PosA;
 	my @PosB;
 	my $seqA;
 	my $seqB;
 	my $aln = "";
+	my $tmpl = "";
 	while(my $line = <$fh>){
 		$line =~ s/\n//;
 		$line =~ s/\r//;
-		if($line){
-			if($sw0 == 0 && $line =~ /Score/){
-				$sw0 = 1;
-			}
-			if($sw0 == 1 && $line =~ /=======================================/){
-				$sw1 = 1;
-			}
-			if($sw1 == 1){
-				if($line =~ /---------------------------------------/){
-					last;
+		
+		if($sw1 == 0){
+			if($line){
+				$tmpl .= $line."\n";
+				
+				if($sw0 == 0 && $line =~ /Score/){
+					$sw0 = 1;
 				}
-				elsif($line =~ /:/){
+				if($sw0 == 1 && $line =~ /=======================================/){
+					$sw1 = 1;
+				}
+			}
+		}
+		elsif($sw1 == 1){
+			#
+			#	               10        20        30        40        50
+			#	  aseq CACAAAGCTAACAAATTCCCTAGAAGAGGGTGCATAAAACTCCAACCTGT
+			#	       ::::::::::::::::::::::::::::::::::::::::::::::::::
+			#	  bseq CACAAAGCTAACAAATTCCCTAGAAGAGGGTGCATAAAACTCCAACCTGT
+			#	               10        20        30        40        50
+			#
+			#	            51500     51510     51520     51530     51540
+			#	  aseq TGTATAAATAATTTTGACTTTTTCAGTTTCTTATTTTGTCTTTTCTACCT
+			#	                                   :::                   
+			#	  bseq ----------------------------TCT-------------------
+			#	                                                         
+			#
+			#	            17510     17520     17530     17540     17550
+			#	  aseq AGTGGAGTTGTTTCTCCTTACCCCCTCTACCAAACACACCATTAAATAAA
+			#	       ::::::::::::::::::::::::::::::::::::::::::::::::::
+			#	  bseq AGTGGAGTTGTTTCTCCTTACCCCCTCTACCAAACACACCATTAAATAAA
+			#	            17510     17520     17530     17540     17550
+			
+			$tmpl .= $line."\n";
+			
+			if($line =~ /\#---------------------------------------/){
+				last;
+			}
+			else{
+				if($cnt % 6 == 1){
+					my @Vals = split(/\s/, $line);
+					foreach my $val (@Vals){
+						if(defined $val && $val =~ /\d/){
+#							print "A | $val\n";
+							push(@PosA, $val);
+						}
+					}
+				}
+				elsif($cnt % 6 == 2){
+					if($line !~ /aseq /){
+						print "! format error at line $cnt\n! expected aseq but $line\n";
+						die;
+					}
+					$line =~ s/\s//g;
+					$line =~ s/-/N/g;
+					$line =~ s/aseq//g;
+					$seqA .= $line;
+				}
+				elsif($cnt % 6 == 3){
 					$line =~ s/\s//g;
 					$aln .= $line;
-					next;
 				}
-				
-				my @Vals = split(/\s/, $line);
-				if($sw2 == 0){
-					if($line !~ /[a-z]/i){
-						foreach my $val (@Vals){
-							if(defined $val && $val =~ /\d/){
-#								print "A | $val\n";
-								push(@PosA, $val);
-							}
+				elsif($cnt % 6 == 4){
+					if($line !~ /bseq /){
+						print "! format error at line $cnt\n! expected bseq but $line\n";
+						die;
+					}
+					$line =~ s/\s//g;
+					$line =~ s/-/N/g;
+					$line =~ s/bseq//g;
+					$seqB .= $line;
+				}
+				elsif($cnt % 6 == 5){
+					my @Vals = split(/\s/, $line);
+					foreach my $val (@Vals){
+						if(defined $val && $val =~ /\d/){
+#							print "B | $val\n";
+							push(@PosB, $val);
 						}
 					}
-					else{
-						$line =~ s/\s//g;
-						$line =~ s/-/N/g;
-						$line =~ s/aseq//g;
-						$seqA .= $line;
-						$sw2 = 1;
-					}
 				}
-				elsif($sw2 == 1){
-					if($line !~ /[a-z]/i){
-						foreach my $val (@Vals){
-							if(defined $val && $val =~ /\d/){
-#								print "B | $val\n";
-								push(@PosB, $val);
-							}
-						}
-						$sw2 = 0;
-					}
-					else{
-						$line =~ s/\s//g;
-						$line =~ s/-/N/g;
-						$line =~ s/bseq//g;
-						$seqB .= $line;
-					}
-				}
+				$cnt++;
 			}
 		}
 	}
@@ -164,6 +205,7 @@ if($file && -e $file){
 		print "A = $lenA ($ratioA) | woN = $woN_lenA\n";
 		print "B = $lenB ($ratioB) | woN = $woN_lenB\n";
 #		print "\n>A\n$seqA\n>B\n$seqB\n";
+		print "\n$tmpl\n";
 		
 		if($ratioA > 0.9 && $ratioB > 0.9){
 			$ans = $seqA;
@@ -172,10 +214,17 @@ if($file && -e $file){
 			}
 		}
 	}
+	else{
+		print "! no aligment match\n";
+		print "$tmpl\n";
+	}
 	
 	open(my $rfh, ">", $afile);
 	print $rfh $ans;
 	close $rfh;
+}
+else{
+	print "! missing [$file]...\n";
 }
 
 }

@@ -6,6 +6,11 @@ use Cwd;
 use FindBin;
 use Getopt::Long;
 #use File::HomeDir;
+use Sys::Hostname;
+use lib "$FindBin::Bin";
+use Personal_asm2sv;
+use Personal_settings;
+use Digest::SHA qw(hmac_sha256_hex);
 
 #-------------------------------------------------------------------------------
 my $version = "\n";
@@ -20,7 +25,7 @@ $version .= "copyright: ryoichi yano\n";
 #---------------------------------------------------------//
 my $help_command =<<"EOS";
 Basic usage: 
-  /path/to/batch_psl2sv.pl -d [reference fasta] -g [reference gff3] -l [gene list] -q [query fasta] -a [psl] -c [chralias] -s [init span] -n [expand neighbor length] -o [Result_directory] --thread [CPU thread]
+  /path/to/batch_psl2sv.pl -d [reference fasta] -g [reference gff3] -l [gene list] -q [query fasta] -a [psl] -c [chralias] -s [init span] -n [expand neighbor length] -o [Result_directory] -t [CPU thread] -i [singularity .sif]
 
 --db or -d            : reference sequence (fasta, required)
 --gff or -g           : reference gff (gff, required)
@@ -32,6 +37,7 @@ Basic usage:
 --neighbor or -n      : include [X] bp neighboring seq in addition to target (e.g. promoter)
 --wo_orfsearch or -w  : without ORF prediction
 --thread or -t        : CPU thread number (default 8)
+--image or -i         : singularity container .sif (optional)
 --output_dir or -o    : output directory
 --plot                : output alignment plot then stop
 --help or -h          : display usage
@@ -66,10 +72,11 @@ my $initspan;
 my $skip_orfsearch;
 my $redo_examine;
 my $redo_orfsearch;
+my $spsif;
 my $help;
 my $test;
 
-GetOptions('--db=s' => \$dbfasta, '--gff=s' => \$dbgff, '--list=s' => \$genelist, '--query=s' => \$qfasta, '--alignpsl=s' => \$qpsl, '--chralias=s' => \$chrinfo, '--output_dir=s' => \$dir, '--neighbor=i' => \$neighbor_tlen, '--thread=i' => \$cpu, '--xthread=i' => \$cpu_gth, '--span=i' => \$initspan, '--plot' => \$outplot, '--5' => \$redo_examine, '--7' => \$redo_orfsearch, '--wo_orfsearch' => \$skip_orfsearch, '--help' => \$help);
+GetOptions('--db=s' => \$dbfasta, '--gff=s' => \$dbgff, '--list=s' => \$genelist, '--query=s' => \$qfasta, '--alignpsl=s' => \$qpsl, '--chralias=s' => \$chrinfo, '--output_dir=s' => \$dir, '--neighbor=i' => \$neighbor_tlen, '--imagesif=s' => \$spsif, '--thread=i' => \$cpu, '--xthread=i' => \$cpu_gth, '--span=i' => \$initspan, '--plot' => \$outplot, '--5' => \$redo_examine, '--7' => \$redo_orfsearch, '--wo_orfsearch' => \$skip_orfsearch, '--help' => \$help);
 
 my $status = "OK";
 if(! $dbfasta || ! -e $dbfasta){
@@ -167,24 +174,70 @@ if($skip_orfsearch){
 
 #print $log,"\n";
 
-my @APP;
-push(@APP, "samtools");
-push(@APP, "gffread");
-push(@APP, "gth");
-push(@APP, "blat");
-push(@APP, "blat2hints");
-push(@APP, "matcher");
-push(@APP, "miniprot");
-
-my $hbin = {};
-foreach my $app (@APP){
-	$hbin->{$app}[0] = $app;
+my $host = hostname();
+if($host =~ /gsc0/ || $host eq 'gsc10'){
+	$host = "shiho_gsc";
 }
-my $hpath = {};
-my $hbinpath = Search_app2($hbin, \@APP, $hpath, $script_path, "pipe", $genelist);
-if($hbinpath->{err}){
-	print "! abort script due to missing program(s)..., please confirm program is in PATH.\n";
-	goto END;
+elsif($host =~ /cgrp/ || $host =~ /node\d{1,2}-/){
+	$host = "cgrp";
+}
+
+my $user = getpwuid($>);
+my($sec, $min, $hour, $day, $month, $year) = localtime;
+$month = $month +1;
+$year = $year + 1900;
+my $dtstr = sprintf("%04s%02s%02s-%02s%02s%02s", $year, $month, $day, $hour, $min, $sec);
+my ($program_ver, $lastupdate, $copyright) = Personal_settings::Version();
+
+my $payload_global = $user.$wpath.$dtstr.rand(10).rand(10).rand(10).rand(10);
+my $hmackey_global = Personal_settings::CommonHmacKey();
+my $token_global = substr(hmac_sha256_hex($payload_global, $hmackey_global), 0, 10);
+
+print "\n! checking PATH of required programs...\n";
+my $hbin = {};
+my $hbinpath = {};
+if($spsif && -e $spsif){
+	$hbin->{container_sif}[0] = $spsif;
+	
+	my $hbinpath = Personal_settings::Search_app2($hbin, $script_path, "null", 1, $user, $token_global);
+	if($hbinpath->{err}){
+		print "! abort script due to missing program(s) or version inconsistency...\n";
+		goto END;
+	}
+	
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "samtools", $wpath, $host, "null", $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "gffread", $wpath, $host, "null", $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "gth", $wpath, $host, "null", $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "blat", $wpath, $host, "null", $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "blat2hints", $wpath, $host, "null", $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "matcher", $wpath, $host, "null", $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "miniprot", $wpath, $host, "null", $user, $token_global);
+	
+	if($hbinpath->{err}){
+		print "! abort script due to missing program(s) or version inconsistency...\n";
+		goto END;
+	}
+	$hbinpath->{gffread} =~ s/,/ /g;
+}
+else{
+	my @APP;
+	push(@APP, "samtools");
+	push(@APP, "gffread");
+	push(@APP, "gth");
+	push(@APP, "blat");
+	push(@APP, "blat2hints");
+	push(@APP, "matcher");
+	push(@APP, "miniprot");
+
+	foreach my $app (@APP){
+		$hbin->{$app}[0] = $app;
+	}
+	my $hpath = {};
+	$hbinpath = Search_app2($hbin, \@APP, $hpath, $script_path, "pipe", $genelist);
+	if($hbinpath->{err}){
+		print "! abort script due to missing program(s)..., please confirm program is in PATH.\n";
+		goto END;
+	}
 }
 
 #---------------------------------------------------------------//
@@ -1602,6 +1655,10 @@ for(my $p = $p0; $p < $p1; $p++){
 			print "! error : incompatible file name...\n";
 			die;
 		}
+		if(! $psl){
+			print "! error: missing psl...\n";
+			die;
+		}
 		
 	#	print "! searching for [$psl]...\n";
 		my @DL = split(/\n/, $hash->{$psl});
@@ -1684,9 +1741,9 @@ for(my $p = $p0; $p < $p1; $p++){
 										for(my $k = 0; $k < $numBLK; $k++){
 											if($L[8] eq '+'){
 												my $blk_qstart = $QS[$k];
-												my $blk_qend = $QS[$k] + $BLK[$k];
+												my $blk_qend = $QS[$k] + $BLK[$k] - 1;
 												my $blk_tstart = $TS[$k];
-												my $blk_tend = $TS[$k] + $BLK[$k];
+												my $blk_tend = $TS[$k] + $BLK[$k] - 1;
 												
 												if($TS[$k] <= $tmp_q2 && $tmp_q2 <= $blk_tend){
 													my $coef = ($blk_qend - $blk_qstart) / ($blk_tend - $blk_tstart);
@@ -1698,10 +1755,10 @@ for(my $p = $p0; $p < $p1; $p++){
 												}
 											}
 											elsif($L[8] eq '-'){
-												my $blk_qstart = $qSize - $QS[$k] - $BLK[$k];
+												my $blk_qstart = $qSize - $QS[$k] - ($BLK[$k] - 1);
 												my $blk_qend = $qSize - $QS[$k];
 												my $blk_tstart = $TS[$k];
-												my $blk_tend = $TS[$k] + $BLK[$k];
+												my $blk_tend = $TS[$k] + $BLK[$k] - 1;
 												
 												if($TS[$k] <= $tmp_q2 && $tmp_q2 <= $blk_tend){
 													my $coef = ($blk_qstart - $blk_qend) / ($blk_tend - $blk_tstart);
@@ -1726,9 +1783,9 @@ for(my $p = $p0; $p < $p1; $p++){
 										for(my $k = 0; $k < $numBLK; $k++){
 											if($L[8] eq '+'){
 												my $blk_qstart = $QS[$k];
-												my $blk_qend = $QS[$k] + $BLK[$k];
+												my $blk_qend = $QS[$k] + $BLK[$k] - 1;
 												my $blk_tstart = $TS[$k];
-												my $blk_tend = $TS[$k] + $BLK[$k];
+												my $blk_tend = $TS[$k] + $BLK[$k] - 1;
 												
 												if($TS[$k] <= $tmp_q3 && $tmp_q3 <= $blk_tend){
 													my $coef = ($blk_qend - $blk_qstart) / ($blk_tend - $blk_tstart);
@@ -1740,10 +1797,10 @@ for(my $p = $p0; $p < $p1; $p++){
 												}
 											}
 											elsif($L[8] eq '-'){
-												my $blk_qstart = $qSize - $QS[$k] - $BLK[$k];
+												my $blk_qstart = $qSize - $QS[$k] - ($BLK[$k] - 1);
 												my $blk_qend = $qSize - $QS[$k];
 												my $blk_tstart = $TS[$k];
-												my $blk_tend = $TS[$k] + $BLK[$k];
+												my $blk_tend = $TS[$k] + $BLK[$k] - 1;
 												
 												if($TS[$k] <= $tmp_q3 && $tmp_q3 <= $blk_tend){
 													my $coef = ($blk_qstart - $blk_qend) / ($blk_tend - $blk_tstart);
@@ -3275,6 +3332,10 @@ while(my $line = <$fh>){
 close $fh;
 
 if($seq){
+	if(! $ID){
+		print "! strange fasta format...\n";
+		die;
+	}
 	if($hash->{$ID}){
 		print "! duplicated seq ID : [$ID]\n";
 	}

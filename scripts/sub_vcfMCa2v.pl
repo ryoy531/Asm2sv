@@ -46,6 +46,10 @@ if(! $list || ! -e $list){
 	print "! missing --list [list (.tsv)] that describe the path of VCF(s)...\n";
 	$err++;
 }
+if(! $workingdir || ! -d $workingdir){
+	print "! missing --widr [working dir]...\n";
+	$err++;
+}
 if(! $policy){
 	$policy = "mergedupSVs";
 }
@@ -97,8 +101,9 @@ if(! $rprefix){
 }
 my $rfile0 = "./$workingdir/log/".$rprefix.".vcf";
 
-my $d = int($num_SID / $cpu) + 1;
-my $multivcf =<<"EOS";
+if(! -e $rfile0){
+	my $d = int($num_SID / $cpu) + 1;
+	my $multivcf =<<"EOS";
 ##fileformat=VCFv4.2
 ##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
 ##INFO=<ID=CONFLICT,Number=.,Type=String,Description="Sample names for which there are multiple paths in the graph with conflicting alleles">
@@ -110,49 +115,53 @@ my $multivcf =<<"EOS";
 ##INFO=<ID=PS,Number=1,Type=String,Description="ID of variant corresponding to parent snarl">
 ##INFO=<ID=AT,Number=R,Type=String,Description="Allele Traversal as path in graph">
 EOS
-$multivcf .= $htdata->{header};
-$multivcf .= "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t".join("\t", @{$TF})."\n";
-for(my $i = 0; $i < $d; $i++){
-	my $p0 = $i * $cpu;
-	my $p1 = ($i + 1) * $cpu;
-	
-	my $thrs = [];
-	for(my $j = $p0; $j < $p1; $j++){
-		if($SID->[$j]){
-			if(! $hvarmap->{DEL}{$SID->[$j]} && ! $hvarmap->{INS}{$SID->[$j]}){
-				print "! no data for [$SID->[$j], skip...\n";
-			}
-			else{
-				if($hvarmap->{DEL}{$SID->[$j]}){
-					my $thr = threads->new(\&MergeSVblock, $SID->[$j], $TF, $hvarmap->{DEL}{$SID->[$j]}, $htdata->{data}{$SID->[$j]}, $hdbseq->{$SID->[$j]}{seq}, $j, "DEL", $policy, $bin_matcher, $bin_varcomb);
-					push(@{$thrs}, $thr);
+	$multivcf .= $htdata->{header};
+	$multivcf .= "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t".join("\t", @{$TF})."\n";
+	for(my $i = 0; $i < $d; $i++){
+		my $p0 = $i * $cpu;
+		my $p1 = ($i + 1) * $cpu;
+		
+		my $thrs = [];
+		for(my $j = $p0; $j < $p1; $j++){
+			if($SID->[$j]){
+				if(! $hvarmap->{DEL}{$SID->[$j]} && ! $hvarmap->{INS}{$SID->[$j]}){
+					print "! no data for [$SID->[$j], skip...\n";
 				}
-				if($hvarmap->{INS}{$SID->[$j]}){
-					my $thr = threads->new(\&MergeSVblock, $SID->[$j], $TF, $hvarmap->{INS}{$SID->[$j]}, $htdata->{data}{$SID->[$j]}, $hdbseq->{$SID->[$j]}{seq}, $j, "INS", $policy, $bin_matcher, $bin_varcomb);
-					push(@{$thrs}, $thr);
+				else{
+					if($hvarmap->{DEL}{$SID->[$j]}){
+						my $thr = threads->new(\&MergeSVblock, $SID->[$j], $TF, $hvarmap->{DEL}{$SID->[$j]}, $htdata->{data}{$SID->[$j]}, $hdbseq->{$SID->[$j]}{seq}, $j, "DEL", $policy, $bin_matcher, $bin_varcomb, $workingdir);
+						push(@{$thrs}, $thr);
+					}
+					if($hvarmap->{INS}{$SID->[$j]}){
+						my $thr = threads->new(\&MergeSVblock, $SID->[$j], $TF, $hvarmap->{INS}{$SID->[$j]}, $htdata->{data}{$SID->[$j]}, $hdbseq->{$SID->[$j]}{seq}, $j, "INS", $policy, $bin_matcher, $bin_varcomb, $workingdir);
+						push(@{$thrs}, $thr);
+					}
 				}
 			}
 		}
-	}
-	if(@{$thrs}){
-		foreach my $thr (@{$thrs}){
-			$multivcf .= $thr->join();
+		if(@{$thrs}){
+			foreach my $thr (@{$thrs}){
+				$multivcf .= $thr->join();
+			}
 		}
 	}
-}
-if(! $multivcf){
-	print "! missing multisample VCF, abort script...\n";
-	goto END;
+	if(! $multivcf){
+		print "! missing multisample VCF, abort script...\n";
+		goto END;
+	}
+	else{
+		SAVE($rfile0, $multivcf);
+	}
 }
 else{
-	SAVE($rfile0, $multivcf);
+	print "! [$rfile0] already presents, skip...\n";
 }
 
-if($basevcf && -e $basevcf){
-	print "\n! merge [$rfile0] to [$basevcf]...\n";
+if(-e $rfile0 && $basevcf && -e $basevcf && $basevcf !~ /pseudo\.vcf/){
 	my $prefixb = Path2pref($basevcf);
 	my $rfile1 = "./$workingdir/log/".$prefixb."_plus_".$rprefix.".vcf";
-	NrIntegrateVCF($basevcf, $multivcf, $TF, $SID, $rfile1);
+	print "\n! merge [$rfile0] to [$basevcf]...\n";
+	NrIntegrateVCF($rfile0, $basevcf, $TF, $SID, $rfile1);
 }
 
 END:{
@@ -196,7 +205,21 @@ print $help_command;
 
 #-------------------------------------------------------------------------------
 sub NrIntegrateVCF{
-my ($basevcf, $multivcf, $TF, $SID, $rfile1) = @_;
+my ($rfile0, $basevcf, $TF, $SID, $rfile1) = @_;
+
+my $multivcf = "";
+if(-e $rfile0){
+	open(my $fh, "<", $rfile0) or die;
+	while(my $line = <$fh>){
+		$line =~ s/\n//;
+		$line =~ s/\r//;
+		if(! $line){
+			next;
+		}
+		$multivcf .= $line."\n";
+	}
+	close $fh;
+}
 
 my $err = 0;
 my $hbp = {};
@@ -309,6 +332,9 @@ if(-e $basevcf){
 					push(@RA, ".");
 				}
 			}
+			else{
+				push(@RA, ".");
+			}
 		}
 		if($num_genotyped == 0){
 			$cnt_nogenotype++;
@@ -363,13 +389,13 @@ if(@{$AoVR}){
 
 #-------------------------------------------------------------------------------
 sub MergeSVblock{
-my ($sid, $TF, $hposmap, $hnativevcf, $dbseq, $j, $indel, $policy, $bin_matcher, $bin_varcomb) = @_;
+my ($sid, $TF, $hposmap, $hnativevcf, $dbseq, $j, $indel, $policy, $bin_matcher, $bin_varcomb, $workingdir) = @_;
 
 print " thread [$j] : [$sid] [$indel]...\n";
 my @POS = keys(%{$hposmap});
 @POS = sort {$a <=> $b} @POS;
 
-my $tmpdir = "_tmp_vcfMCa2v_$sid.$indel";
+my $tmpdir = "./$workingdir/_tmp_vcfMCa2v_$sid.$indel";
 unless(-e $tmpdir){
 	system("mkdir $tmpdir");
 }
@@ -563,6 +589,7 @@ foreach my $vpid (@VPID){
 	my @ALTs = keys(%{$hsubvars});
 	my $AoALTs = [];
 	my $num_ALTs = 0;
+	my $mark_mergetarget = "false";
 	foreach my $seqALT (@ALTs){
 		my $sublenA = length($seqALT);
 		my $lendfabs = abs($lenR - $sublenA);
@@ -586,9 +613,11 @@ foreach my $vpid (@VPID){
 	if($policy eq 'mergedupSVs'){
 		@{$AoALTs} = sort {$b->[5] <=> $a->[5]} @{$AoALTs};
 		
-		if($num_ALTs >= 2 && $AoALTs->[0][4] > 100){		# skip entry with max variant length < 100 bp
+		if($num_ALTs >= 2 && $AoALTs->[0][4] >= 100){		# skip entry with max variant length < 100 bp
+			$mark_mergetarget = "true";
 			my $hoverlapskip = {};
 			my $mAoALTs = [];
+			print " - $sid : $pstart - $pend | num_ALT=[$num_ALTs], max varlen=[$AoALTs->[0][4]]\n";
 			
 			for(my $i = 0; $i < $num_seqlimit; $i++){
 				if($hoverlapskip->{$i}){
@@ -596,8 +625,8 @@ foreach my $vpid (@VPID){
 				}
 				my $ori_seqALT = $AoALTs->[$i][3];
 				
-				my $aseq = "./".$tmpdir."/".$tagid."_aseq.$indel.fasta";
-				open(my $afh, ">", $aseq);
+				my $aseq = $tmpdir."/".$tagid."_aseq.$indel.fasta";
+				open(my $afh, ">", $aseq) or die;
 				print $afh ">aseq\n$AoALTs->[$i][3]";
 				close $afh;
 				
@@ -605,15 +634,19 @@ foreach my $vpid (@VPID){
 				my $heachskip = {};
 				my $num_mergedseq = 0;
 				for(my $j = $i + 1; $j < $num_seqlimit; $j++){
-					my $bseq = "./".$tmpdir."/".$tagid."_bseq.$indel.fasta";
-					open(my $bfh, ">", $bseq);
+					my $bseq = $tmpdir."/".$tagid."_bseq.$indel.fasta";
+					open(my $bfh, ">", $bseq) or die;
 					print $bfh ">bseq\n$AoALTs->[$j][3]";
 					close $bfh;
 					
-					my $tmp_alnfile = "./".$tmpdir."/".$tagid."_".$i."_".$j.".$indel.txt";
-					my $tmp_ansfile = "./".$tmpdir."/".$tagid."_".$i."_".$j.".$indel.ans";
+					my $tmp_alnfile = $tmpdir."/".$tagid."_".$i."_".$j.".$indel.txt";
+					my $tmp_ansfile = $tmpdir."/".$tagid."_".$i."_".$j.".$indel.ans";
 					my $cmd_matcher = "$bin_varcomb $bin_matcher $aseq $bseq $tmp_alnfile $tmp_ansfile > /dev/null 2>&1";
+	#				my $cmd_matcher = "$bin_varcomb $bin_matcher $aseq $bseq $tmp_alnfile $tmp_ansfile";
 					if(system($cmd_matcher) != 0){
+						print "! thread [$j] : [$cmd_matcher] failed.\n";
+						die;
+						
 						if(-e $tmp_alnfile){
 							system("rm $tmp_alnfile");
 						}
@@ -632,6 +665,8 @@ foreach my $vpid (@VPID){
 								$tmp_mergedseq .= $line;
 								$hoverlapskip->{$j} = 1;
 								$heachskip->{$j} = 1;
+		#						$hsubvars->{$ori_seqALT}{n} += $hsubvars->{$AoALTs->[$j][3]}{n};
+								$hsubvars->{$ori_seqALT}{cnt} += $hsubvars->{$AoALTs->[$j][3]}{cnt};
 							}
 						}
 						close $afh;
@@ -673,13 +708,13 @@ foreach my $vpid (@VPID){
 					close $afh;
 					
 					foreach my $mtmp (@{$tmpAoA}){
-						my $bseq = "./".$tmpdir."/".$tagid."_bseq.$indel.fasta";
+						my $bseq = $tmpdir."/".$tagid."_bseq.$indel.fasta";
 						open(my $bfh, ">", $bseq);
 						print $bfh ">bseq\n$mtmp->[0]";
 						close $bfh;
 						
-						my $tmp_alnfile = "./".$tmpdir."/".$tagid."_".$i."_".$j.".$indel.txt";
-						my $tmp_ansfile = "./".$tmpdir."/".$tagid."_".$i."_".$j.".$indel.ans";
+						my $tmp_alnfile = $tmpdir."/".$tagid."_".$i."_".$j.".$indel.txt";
+						my $tmp_ansfile = $tmpdir."/".$tagid."_".$i."_".$j.".$indel.ans";
 						my $cmd_matcher = "$bin_varcomb $bin_matcher $aseq $bseq $tmp_alnfile $tmp_ansfile > /dev/null 2>&1";
 						if(system($cmd_matcher) != 0){
 							if(-e $tmp_alnfile){
@@ -740,17 +775,18 @@ foreach my $vpid (@VPID){
 					push(@tmp, $mlendfabs);
 					push(@{$mAoALTs}, \@tmp);
 					
-					print "! $sid | $pstart - $pend | $i | $tmp_overlapseq overlaps | $num_update times updated -> longest = [$msublenA] bp\n";
+					print " - $sid : $pstart - $pend | $i | $num_mergedseq merged to $tmp_overlapseq | $num_update times updated -> longest = [$msublenA] bp\n";
 					
 					my @SkipJ = keys(%{$heachskip});
 					@SkipJ = sort {$a <=> $b} @SkipJ;
 					foreach my $j (@SkipJ){
 						my $gtnum = $AoALTs->[$j][0];
 						$hconvert4skip->{$gtnum} = $hsubvars->{$ori_seqALT}{n};
-						print " merged_GT [$gtnum] -> [$hsubvars->{$ori_seqALT}{n}]\n";
+			#			print " -- merged_GT [$gtnum] -> [$hsubvars->{$ori_seqALT}{n}]\n";
 					}
 				}
 				else{
+					print " - $sid : $pstart - $pend | $i | not merged with any\n";
 					push(@{$mAoALTs}, $AoALTs->[$i]);
 				}
 			}
@@ -808,7 +844,12 @@ foreach my $vpid (@VPID){
 		my $vcfinfo = "AC=".join(",", @ACs)."\;"."AF=".join(",", @AFs)."\;AN=".$numvar;
 		$rvcf .= $sid."\t".$pstart."\t".$vpid."\t".$seqREF."\t".$vcfALT."\t60\t.\t".$vcfinfo."\tGT\t".join("\t", @GTs)."\n";
 		$num_VPID++;
-		$cnt_shrink++;
+		
+		if($mark_mergetarget eq 'true'){
+			my $num_ALTs2 = @{$AoALTs2};
+			print " - $sid : $pstart - $pend | merged_GT [$num_ALTs] -> [$num_ALTs2]\n";
+			$cnt_shrink++;
+		}
 	}
 	else{
 		@{$AoALTs} = sort {$a->[0] <=> $b->[0]} @{$AoALTs};

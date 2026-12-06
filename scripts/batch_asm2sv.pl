@@ -7,6 +7,10 @@ use FindBin;
 use Getopt::Long;
 #use File::HomeDir;
 use Sys::Hostname;
+use lib "$FindBin::Bin";
+use Personal_asm2sv;
+use Personal_settings;
+use Digest::SHA qw(hmac_sha256_hex);
 
 #-------------------------------------------------------------------------------
 my $version = "\n";
@@ -21,7 +25,7 @@ $version .= "copyright: ryoichi yano\n";
 #---------------------------------------------------------//
 my $help_command =<<"EOS";
 Basic usage: 
-  /path/to/batch_asm2sv.pl -d [reference fasta] -g [reference gff3] -l [gene list] -q [query fasta] -n [expand neighbor length] -o [Result_directory] --cpu [CPU thread]
+  /path/to/batch_asm2sv.pl -d [reference fasta] -g [reference gff3] -l [gene list] -q [query fasta] -n [expand neighbor length] -o [Result_directory] -c [CPU thread] -i [singularity .sif]
 
 --db or -d            : reference sequence (fasta, required)
 --gff or -g           : reference gff (gff, required)
@@ -30,6 +34,7 @@ Basic usage:
 --neighbor or -n      : include [X] bp neighboring seq in addition to target (e.g. promoter)
 --wo_orfsearch or -w  : without ORF prediction
 --cpu or -c           : CPU thread number (default 8)
+--image or -i         : singularity container .sif (optional)
 --output_dir or -o    : output directory
 --plot                : output alignment plot then stop
 --help or -h          : display usage
@@ -37,7 +42,6 @@ Basic usage:
 EOS
 
 #---------------------------------------------------------//
-my $host = hostname();
 my $script_path = $FindBin::Bin;
 my $wpath = getcwd();
 #my $HOME = File::HomeDir->my_home;
@@ -66,14 +70,11 @@ my $redo_examine;
 my $redo_orfsearch;
 my $skip_orfsearch;
 my $cluster;
+my $spsif;
 my $help;
 my $test;
 
-GetOptions('--db=s' => \$dbfasta, '--gff=s' => \$dbgff, '--list=s' => \$genelist, '--query=s' => \$qfasta, '--alignpsl=s' => \$qpsl, '--output_dir=s' => \$dir, '--neighbor=i' => \$neighbor_tlen, '--cpu=i' => \$cpu, '--xthread=i' => \$cpu_gth, '--span=i' => \$initspan, '--plot' => \$outplot, '--test' => \$test, '--1' => \$cluster, '--5' => \$redo_examine, '--7' => \$redo_orfsearch, '--wo_orfsearch' => \$skip_orfsearch, '--help' => \$help);
-
-if($cluster){
-	$host = "cluster1";
-}
+GetOptions('--db=s' => \$dbfasta, '--gff=s' => \$dbgff, '--list=s' => \$genelist, '--query=s' => \$qfasta, '--alignpsl=s' => \$qpsl, '--output_dir=s' => \$dir, '--neighbor=i' => \$neighbor_tlen, '--cpu=i' => \$cpu, '--xthread=i' => \$cpu_gth, '--span=i' => \$initspan, '--plot' => \$outplot, '--test' => \$test, '--1' => \$cluster, '--5' => \$redo_examine, '--7' => \$redo_orfsearch, '--wo_orfsearch' => \$skip_orfsearch, '--imagesif=s' => \$spsif, '--help' => \$help);
 
 my $status = "OK";
 if(! $dbfasta || ! -e $dbfasta){
@@ -164,24 +165,70 @@ if($skip_orfsearch){
 
 #print $log,"\n";
 
-my @APP;
-push(@APP, "samtools");
-push(@APP, "gffread");
-push(@APP, "gth");
-push(@APP, "blat");
-push(@APP, "blat2hints");
-push(@APP, "matcher");
-push(@APP, "miniprot");
-
-my $hbin = {};
-foreach my $app (@APP){
-	$hbin->{$app}[0] = $app;
+my $host = hostname();
+if($host =~ /gsc0/ || $host eq 'gsc10'){
+	$host = "shiho_gsc";
 }
-my $hpath = {};
-my $hbinpath = Search_app2($hbin, \@APP, $hpath, $script_path, "pipe", $genelist, $qfasta);
-if($hbinpath->{err}){
-	print "! abort script due to missing program(s)..., please confirm program is in PATH.\n";
-	goto END;
+elsif($host =~ /cgrp/ || $host =~ /node\d{1,2}-/){
+	$host = "cgrp";
+}
+
+my $user = getpwuid($>);
+my($sec, $min, $hour, $day, $month, $year) = localtime;
+$month = $month +1;
+$year = $year + 1900;
+my $dtstr = sprintf("%04s%02s%02s-%02s%02s%02s", $year, $month, $day, $hour, $min, $sec);
+my ($program_ver, $lastupdate, $copyright) = Personal_settings::Version();
+
+my $payload_global = $user.$wpath.$dtstr.rand(10).rand(10).rand(10).rand(10);
+my $hmackey_global = Personal_settings::CommonHmacKey();
+my $token_global = substr(hmac_sha256_hex($payload_global, $hmackey_global), 0, 10);
+
+print "\n! checking PATH of required programs...\n";
+my $hbin = {};
+my $hbinpath = {};
+if($spsif && -e $spsif){
+	$hbin->{container_sif}[0] = $spsif;
+	
+	my $hbinpath = Personal_settings::Search_app2($hbin, $script_path, "null", 1, $user, $token_global);
+	if($hbinpath->{err}){
+		print "! abort script due to missing program(s) or version inconsistency...\n";
+		goto END;
+	}
+	
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "samtools", $wpath, $host, "null", $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "gffread", $wpath, $host, "null", $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "gth", $wpath, $host, "null", $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "blat", $wpath, $host, "null", $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "blat2hints", $wpath, $host, "null", $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "matcher", $wpath, $host, "null", $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "miniprot", $wpath, $host, "null", $user, $token_global);
+	
+	if($hbinpath->{err}){
+		print "! abort script due to missing program(s) or version inconsistency...\n";
+		goto END;
+	}
+	$hbinpath->{gffread} =~ s/,/ /g;
+}
+else{
+	my @APP;
+	push(@APP, "samtools");
+	push(@APP, "gffread");
+	push(@APP, "gth");
+	push(@APP, "blat");
+	push(@APP, "blat2hints");
+	push(@APP, "matcher");
+	push(@APP, "miniprot");
+
+	foreach my $app (@APP){
+		$hbin->{$app}[0] = $app;
+	}
+	my $hpath = {};
+	$hbinpath = Search_app2($hbin, \@APP, $hpath, $script_path, "pipe", $genelist);
+	if($hbinpath->{err}){
+		print "! abort script due to missing program(s)..., please confirm program is in PATH.\n";
+		goto END;
+	}
 }
 
 #---------------------------------------------------------------//
@@ -953,129 +1000,194 @@ elsif(-e $afile){
 		}
 	}
 	
-#	print "! preparing protein fasta data for BDH search...\n";
-#	my $cmd13 = "$hbinpath->{gffread} $combined_qgff -g $qfasta -y $combined_qprot > /dev/null 2>&1";
-	my $cmd13 = "$bin_gff2prot $qfasta $combined_qgff $combined_qprot";
-	system($cmd13);
-	my $num_converted_protseq = Count_seq_fasta($combined_qprot);
-	
-	my $pcnt_th = 50;
-	my $pcov_th = 0.001;
-	my $eval_th = "1e-30";
-	my $rfile_BDH1 = "./blast_BDH/BDconfidenthit_pcnt-".$pcnt_th."_pcov-".$pcov_th."_Eval-".$eval_th.".csv";
-	
-	if($num_converted_protseq && $num_converted_protseq > 0){
-		print "! blast-p for BDH search with [$cpu_blast] threads...\n";
-		Purse_seq($dbprotein);			#remove "." attacched to the end of protein sequences
-	#	Purse_seq($combined_qprot);		#remove "." attacched to the end of protein sequences
+	if(-e $combined_qgff){
+	#	print "! preparing protein fasta data for BDH search...\n";
+	#	my $cmd13 = "$hbinpath->{gffread} $combined_qgff -g $qfasta -y $combined_qprot > /dev/null 2>&1";
+		my $cmd13 = "$bin_gff2prot $qfasta $combined_qgff $combined_qprot";
+		system($cmd13);
+		my $num_converted_protseq = Count_seq_fasta($combined_qprot);
 		
-		if($redo_examine || $add_examine){
-			if(-e $rfile_BDH1){
-				print " - once remove [blast_BDH]\n";
-				system("rm -R blast_BDH");
-			}
-		}
-		if(! -e $rfile_BDH1){
-			my $cmd_BDH = "$bin_BBDH blast_BDH $qfasta $dbfasta $combined_qgff $dbgff $combined_qprot $dbprotein 2 30 $pcnt_th $pcov_th $eval_th $cpu_blast y pipe n > ./log/log_BDH.txt 2>&1";
-			if(system($cmd_BDH) != 0){
-				print "! blast_BDH failed, abort script...\n";
-				die;
-			}
-		}
-		else{
-			print "! [$rfile_BDH1] already exists, skip...\n";
-		}
-	}
-	else{
-		print "! no sequence found in [$combined_qprot]\n";
-	}
-	
-	print "! revise Gff based on BDH result...\n";
-	my $htopcand = ReviseGff_byBDH($rfile_BDH1, $combined_qgff, $revised_qgff);
-#	$htopcand->{$gid}{len} = $Data[6];
-#	$htopcand->{$gid}{similarity} = $Data[10];
-#	$htopcand->{$gid}{gap} = 100 - $Data[12];
-#	$htopcand->{$gid}{score} = $Data[14];
-#	$htopcand->{$gid}{qprotlen} = $hBDH->{qprotlen}{$gid};
-	
-#	my $cmd14 = "$hbinpath->{gffread} $revised_qgff -g $qfasta -y $revised_qprot > /dev/null 2>&1";
-	my $cmd14 = "$bin_gff2prot $qfasta $revised_qgff $revised_qprot";
-	system($cmd14);
-#	Purse_seq($revised_qprot);		#remove "." attacched to the end of protein sequences
-	
-	print "! summarizing results...\n";
-#	my $hralign = Txt2hash($tmp_ralign);
-#	my $summary = "directory\tdbfasta\tseqid\tpos0\tpos1\tsp pos0\tsp pos1\tqfasta\tqfasta seqid\tpos0\tpos1\tgroup\thit sp0\thit sp1\tbp (sp0-sp1)\tbp hit (sp0-sp1)\tratio\tjudge\tgene_id\tprotein coding\tq protein length (predicted)\talign length\t\%similarity\t\%gap\tscore\tnum_NNN (qseq)\n";
-	my $summary;
-	my $summary_BDH;
-	my $cnt_topcand1 = 0;
-	my $cnt_topcand2 = 0;
-	my $cnt_topcand3 = 0;
-	my $cnt_topcand4 = 0;
-	
-	@G = sort {$a cmp $b} @G;
-	
-	foreach my $gid (@G){
-#		if($hprevr->{$gid}){
-#			$summary .= $hprevr->{$gid}."\n";
-#			$summary_BDH .= $hprevr->{$gid}."\n";
-#		}
-#		elsif($hpav->{$gid}{data}){
-		if($hpav->{$gid}{data}){
-			my $len_dbprot = "";
-			if($dbg2t->{$gid}){
-				my @dbTID = split(/\n/, $dbg2t->{$gid});
-				foreach my $dbtid (@dbTID){
-					if($hdbprot->{$dbtid}{len}){
-						$len_dbprot .= $hdbprot->{$dbtid}{len}.",";
-					}
-				}
-			}
-			unless($len_dbprot){
-				$len_dbprot = "-";
-			}
+		my $pcnt_th = 50;
+		my $pcov_th = 0.001;
+		my $eval_th = "1e-30";
+		my $rfile_BDH1 = "./blast_BDH/BDconfidenthit_pcnt-".$pcnt_th."_pcov-".$pcov_th."_Eval-".$eval_th.".csv";
+		
+		if($num_converted_protseq && $num_converted_protseq > 0){
+			print "! blast-p for BDH search with [$cpu_blast] threads...\n";
+			Purse_seq($dbprotein);			#remove "." attacched to the end of protein sequences
+		#	Purse_seq($combined_qprot);		#remove "." attacched to the end of protein sequences
 			
-			if($htopcand->{$gid}){
-				$cnt_topcand1++;
-				if($htopcand->{$gid}{coverage} && $htopcand->{$gid}{coverage} ne '-'){
-					$summary .= $hpav->{$gid}{data}."\t".$hlist->{$gid}{protein_coding}."\t".$len_dbprot."\t".$htopcand->{$gid}{len}."\t".$htopcand->{$gid}{len}."\t".$htopcand->{$gid}{similarity}."\t".$htopcand->{$gid}{coverage}."\t".$htopcand->{$gid}{score}."\n";
-					$summary_BDH .= $hpav->{$gid}{data}."\t".$hlist->{$gid}{protein_coding}."\t".$len_dbprot."\t".$htopcand->{$gid}{len}."\t".$htopcand->{$gid}{len}."\t".$htopcand->{$gid}{similarity}."\t".$htopcand->{$gid}{coverage}."\t".$htopcand->{$gid}{score}."\n";
-					$cnt_topcand2++;
+			if($redo_examine || $add_examine){
+				if(-e $rfile_BDH1){
+					print " - once remove [blast_BDH]\n";
+					system("rm -R blast_BDH");
 				}
-				else{
-					$summary .= $hpav->{$gid}{data}."\t".$hlist->{$gid}{protein_coding}."\t".$len_dbprot."\t".$htopcand->{$gid}{qprotlen}."\t.\t.\t.\t.\n";
-					$summary_BDH .= $hpav->{$gid}{data}."\t".$hlist->{$gid}{protein_coding}."\t".$len_dbprot."\t".$htopcand->{$gid}{qprotlen}."\t.\t.\t.\t.\n";
-					$cnt_topcand3++;
+			}
+			if(! -e $rfile_BDH1){
+				my $cmd_BDH = "$bin_BBDH blast_BDH $qfasta $dbfasta $combined_qgff $dbgff $combined_qprot $dbprotein 2 30 $pcnt_th $pcov_th $eval_th $cpu_blast y pipe n > ./log/log_BDH.txt 2>&1";
+				if(system($cmd_BDH) != 0){
+					print "! blast_BDH failed, abort script...\n";
+					die;
 				}
 			}
 			else{
-				$summary .= $hpav->{$gid}{data}."\t".$hlist->{$gid}{protein_coding}."\t".$len_dbprot."\t-\t.\t.\t.\t.\n";
-				$summary_BDH .= $hpav->{$gid}{data}."\t".$hlist->{$gid}{protein_coding}."\t".$len_dbprot."\t-\t.\t.\t.\t.\n";
-				$cnt_topcand4++;
+				print "! [$rfile_BDH1] already exists, skip...\n";
 			}
 		}
-	}
-	
-	if($summary){
-		if($outplot){
-			if(-e $combined_final){
-				ADD($combined_final, $summary);
-				print "! add result to [$combined_final]\n";
+		else{
+			print "! no sequence found in [$combined_qprot]\n";
+		}
+		
+		print "! revise Gff based on BDH result...\n";
+		my $htopcand = ReviseGff_byBDH($rfile_BDH1, $combined_qgff, $revised_qgff);
+	#	$htopcand->{$gid}{len} = $Data[6];
+	#	$htopcand->{$gid}{similarity} = $Data[10];
+	#	$htopcand->{$gid}{gap} = 100 - $Data[12];
+	#	$htopcand->{$gid}{score} = $Data[14];
+	#	$htopcand->{$gid}{qprotlen} = $hBDH->{qprotlen}{$gid};
+		
+	#	my $cmd14 = "$hbinpath->{gffread} $revised_qgff -g $qfasta -y $revised_qprot > /dev/null 2>&1";
+		my $cmd14 = "$bin_gff2prot $qfasta $revised_qgff $revised_qprot";
+		system($cmd14);
+	#	Purse_seq($revised_qprot);		#remove "." attacched to the end of protein sequences
+		
+		print "! summarizing results...\n";
+	#	my $hralign = Txt2hash($tmp_ralign);
+	#	my $summary = "directory\tdbfasta\tseqid\tpos0\tpos1\tsp pos0\tsp pos1\tqfasta\tqfasta seqid\tpos0\tpos1\tgroup\thit sp0\thit sp1\tbp (sp0-sp1)\tbp hit (sp0-sp1)\tratio\tjudge\tgene_id\tprotein coding\tq protein length (predicted)\talign length\t\%similarity\t\%gap\tscore\tnum_NNN (qseq)\n";
+		my $summary;
+		my $summary_BDH;
+		my $cnt_topcand1 = 0;
+		my $cnt_topcand2 = 0;
+		my $cnt_topcand3 = 0;
+		my $cnt_topcand4 = 0;
+		
+		@G = sort {$a cmp $b} @G;
+		
+		foreach my $gid (@G){
+	#		if($hprevr->{$gid}){
+	#			$summary .= $hprevr->{$gid}."\n";
+	#			$summary_BDH .= $hprevr->{$gid}."\n";
+	#		}
+	#		elsif($hpav->{$gid}{data}){
+			if($hpav->{$gid}{data}){
+				my $len_dbprot = "";
+				if($dbg2t->{$gid}){
+					my @dbTID = split(/\n/, $dbg2t->{$gid});
+					foreach my $dbtid (@dbTID){
+						if($hdbprot->{$dbtid}{len}){
+							$len_dbprot .= $hdbprot->{$dbtid}{len}.",";
+						}
+					}
+				}
+				unless($len_dbprot){
+					$len_dbprot = "-";
+				}
+				
+				if($htopcand->{$gid}){
+					$cnt_topcand1++;
+					if($htopcand->{$gid}{coverage} && $htopcand->{$gid}{coverage} ne '-'){
+						$summary .= $hpav->{$gid}{data}."\t".$hlist->{$gid}{protein_coding}."\t".$len_dbprot."\t".$htopcand->{$gid}{len}."\t".$htopcand->{$gid}{len}."\t".$htopcand->{$gid}{similarity}."\t".$htopcand->{$gid}{coverage}."\t".$htopcand->{$gid}{score}."\n";
+						$summary_BDH .= $hpav->{$gid}{data}."\t".$hlist->{$gid}{protein_coding}."\t".$len_dbprot."\t".$htopcand->{$gid}{len}."\t".$htopcand->{$gid}{len}."\t".$htopcand->{$gid}{similarity}."\t".$htopcand->{$gid}{coverage}."\t".$htopcand->{$gid}{score}."\n";
+						$cnt_topcand2++;
+					}
+					else{
+						$summary .= $hpav->{$gid}{data}."\t".$hlist->{$gid}{protein_coding}."\t".$len_dbprot."\t".$htopcand->{$gid}{qprotlen}."\t.\t.\t.\t.\n";
+						$summary_BDH .= $hpav->{$gid}{data}."\t".$hlist->{$gid}{protein_coding}."\t".$len_dbprot."\t".$htopcand->{$gid}{qprotlen}."\t.\t.\t.\t.\n";
+						$cnt_topcand3++;
+					}
+				}
+				else{
+					$summary .= $hpav->{$gid}{data}."\t".$hlist->{$gid}{protein_coding}."\t".$len_dbprot."\t-\t.\t.\t.\t.\n";
+					$summary_BDH .= $hpav->{$gid}{data}."\t".$hlist->{$gid}{protein_coding}."\t".$len_dbprot."\t-\t.\t.\t.\t.\n";
+					$cnt_topcand4++;
+				}
+			}
+		}
+		
+		if($summary){
+			if($outplot){
+				if(-e $combined_final){
+					ADD($combined_final, $summary);
+					print "! add result to [$combined_final]\n";
+				}
+				else{
+					$summary = $header_summary.$summary;
+					SAVE($combined_final, $summary);
+					print "! output [$combined_final]\n";
+				}
 			}
 			else{
 				$summary = $header_summary.$summary;
-				SAVE($combined_final, $summary);
-				print "! output [$combined_final]\n";
+				SAVE($rfile_final, $summary);
+				print "! output [$rfile_final]\n";
+				
+				$summary_BDH = $header_summary.$summary_BDH;
+				SAVE($rfile_final_BDH, $summary_BDH);
+	#			print "! output [$rfile_final_BDH]\n";
 			}
 		}
-		else{
-			$summary = $header_summary.$summary;
-			SAVE($rfile_final, $summary);
-			print "! output [$rfile_final]\n";
-			
-			$summary_BDH = $header_summary.$summary_BDH;
-			SAVE($rfile_final_BDH, $summary_BDH);
-#			print "! output [$rfile_final_BDH]\n";
+	}
+	else{
+		print "! no ORF found for queries...\n";
+		my @HStr = split(/\t/, $header_summary);
+		my $numHS = @HStr;
+		my @NaV;
+		for(my $i = 1; $i < $numHS; $i++){
+			push(@NaV, "-");
+		}
+		
+		print "! summarizing results...\n";
+		my $summary;
+		my $summary_BDH;
+		
+		@G = sort {$a cmp $b} @G;
+		
+		foreach my $gid (@G){
+	#		if($hprevr->{$gid}){
+	#			$summary .= $hprevr->{$gid}."\n";
+	#			$summary_BDH .= $hprevr->{$gid}."\n";
+	#		}
+	#		elsif($hpav->{$gid}{data}){
+			if($hpav->{$gid}{data}){
+				my $len_dbprot = "";
+				if($dbg2t->{$gid}){
+					my @dbTID = split(/\n/, $dbg2t->{$gid});
+					foreach my $dbtid (@dbTID){
+						if($hdbprot->{$dbtid}{len}){
+							$len_dbprot .= $hdbprot->{$dbtid}{len}.",";
+						}
+					}
+				}
+				unless($len_dbprot){
+					$len_dbprot = "-";
+				}
+				
+				$summary .= $hpav->{$gid}{data}."\t".$hlist->{$gid}{protein_coding}."\t".$len_dbprot."\t-\t.\t.\t.\t.\n";
+				$summary_BDH .= $hpav->{$gid}{data}."\t".$hlist->{$gid}{protein_coding}."\t".$len_dbprot."\t-\t.\t.\t.\t.\n";
+			}
+		}
+		
+		if($summary){
+			if($outplot){
+				if(-e $combined_final){
+					ADD($combined_final, $summary);
+					print "! add result to [$combined_final]\n";
+				}
+				else{
+					$summary = $header_summary.$summary;
+					SAVE($combined_final, $summary);
+					print "! output [$combined_final]\n";
+				}
+			}
+			else{
+				$summary = $header_summary.$summary;
+				SAVE($rfile_final, $summary);
+				print "! output [$rfile_final]\n";
+				
+				$summary_BDH = $header_summary.$summary_BDH;
+				SAVE($rfile_final_BDH, $summary_BDH);
+	#			print "! output [$rfile_final_BDH]\n";
+			}
 		}
 	}
 	

@@ -107,6 +107,7 @@ else{
 }
 print "! step.1 completed.\n";
 
+$bin_gffread =~ s/,/ /g;
 my $db_transcript = $dbpref."_transcript.fasta";
 my $db_cds = $dbpref."_cds.fasta";
 my $db_protein = $dbpref."_protein.fasta";
@@ -119,7 +120,7 @@ $err += Gffread2seq($bin_gffread, $dbfasta, $dbgff, $db_transcript, $db_cds, $db
 $err += Gffread2seq($bin_gffread, $qfasta, $qgff, $q_transcript, $q_cds, $q_protein);
 
 if($err > 0){
-	print "! abort script due to error...\n";
+	print "! abort script due to error..., [$bin_gffread]\n";
 	die;
 }
 
@@ -191,6 +192,10 @@ if($chrinfo ne 'null' && -e $chrinfo){
 }
 
 my $rscfile = "fitpos_info.tsv";
+if(-e $rscfile){
+	system("rm $rscfile");
+}
+
 my $DBG = $HGFFdb->{GID};
 my $num_DBG = @{$DBG};
 if(! -e $rscfile){

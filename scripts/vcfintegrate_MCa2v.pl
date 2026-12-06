@@ -7,6 +7,10 @@ use bytes;
 use Encode;
 use FindBin;
 use Getopt::Long;
+use File::HomeDir;
+use Sys::Hostname;
+use lib "$FindBin::Bin/";
+use App_check;
 
 #-------------------------------------------------------------------------------
 my $version = "\n";
@@ -17,8 +21,16 @@ print "$version\n";
 
 #-------------------------------------------------------------------------------
 
+my $user = getpwuid($>);
+my @ugroups = map { getgrgid($_) } split ' ', $);
 my $wpath = getcwd();
 my $script_path = $FindBin::Bin;
+my $HOME = File::HomeDir->my_home;
+my $host = hostname();
+if($host =~ /gsc0/ || $host eq 'gsc10'){
+	$host = "shiho_gsc";
+}
+
 my $bin_sub = $script_path."/sub_vcfMCa2v.pl";
 my $bin_varcomb = $script_path."/sub_varcomb.pl";
 if(! -e $bin_sub){
@@ -33,8 +45,38 @@ if(! -e $bin_varcomb){
 my $hbin = {};
 $hbin->{vg}[0] = "vg";
 $hbin->{matcher}[0] = "matcher";
+$hbin->{bgzip}[0] = "bgzip";
 
-my $hbinpath = Search_app2($hbin, $script_path, 0);
+my $hbinpath = App_check::Search_app2($hbin, $script_path, $HOME, 0, $user);
+if($hbinpath->{err}){
+	print "! missing program(s)..., try to find singularity container...\n\n";
+	
+	my $hbin2 = {};
+	$hbin2->{container_ryv2e}[0] = "container_ryv2e.sif";
+	$hbinpath->{err} = 0;
+	$hbinpath = App_check::Search_app2($hbin2, $script_path, $HOME, 0, $user);
+	if($hbinpath->{err}){
+		print "! missing sif, abort script...\n";
+		goto END;
+	}
+	else{
+		$hbinpath = App_check::Search_singularity_app($hbinpath, $hbinpath->{container_ryv2e}, "vg", $wpath, $host, $HOME, $user);
+		$hbinpath = App_check::Search_singularity_app($hbinpath, $hbinpath->{container_ryv2e}, "matcher", $wpath, $host, $HOME, $user);
+		$hbinpath = App_check::Search_singularity_app($hbinpath, $hbinpath->{container_ryv2e}, "bgzip", $wpath, $host, $HOME, $user);
+		
+		if($hbinpath->{err}){
+			print "! abort script due to missing program(s) or version inconsistency...\n";
+			goto END;
+		}
+		print "\n! All programs found (looks good)\n";
+	}
+}
+if($hbinpath->{matcher} && $hbinpath->{matcher} =~ /singularity exec/){
+	$hbinpath->{matcher} =~ s/\s/,/g;
+}
+if($hbinpath->{bgzip} && $hbinpath->{bgzip} =~ /singularity,exec/){
+	$hbinpath->{bgzip} =~ s/,/ /g;
+}
 print "\n";
 
 my $datalist;
@@ -90,7 +132,8 @@ unless(-e $rdir){
 #	system("mkdir log");
 #}
 
-my ($VF, $VF_str, $err_list, $reffasta) = Read_datalist($datalist, $datapath, "check");
+my $hbasesamples = Get_samples_Vcfheader($basevcf);
+my ($VF, $VF_str, $err_list, $reffasta) = Read_datalist($datalist, $datapath, "check", $hbasesamples);
 if($err_list > 0){
 	print "! missing gene-SV VCF from Asm2sv, please check each result...\n";
 	goto END;
@@ -99,6 +142,8 @@ if(! -e $reffasta){
 	print "! missing reference fasta...\n";
 	goto END;
 }
+
+my $reffasta_local = CpFile($reffasta, $rdir);
 
 my $num_VF = @{$VF};
 my $list = "./".$rdir."/geneSV_list.tsv";
@@ -117,6 +162,7 @@ print "\n! integrating data in each seq entry...\n";
 my @eachRF1;
 my @eachRF2;
 my $d = int($num_SID / $cpu) + 1;
+my $suberr = 0;
 for(my $i = 0; $i < $d; $i++){
 	my $p0 = $i * $cpu;
 	my $p1 = ($i + 1) * $cpu;
@@ -156,11 +202,16 @@ for(my $i = 0; $i < $d; $i++){
 		}
 	}
 	foreach my $thr (@{$thrs}){
-		$thr->join();
+		$suberr += $thr->join();
 	}
+}
+if($suberr > 0){
+	print "! abort script due to errors...\n";
+	goto END;
 }
 
 my $rfile_combined = "./$rdir/".$prefixb."_plus_".$rprefix.".vcf";
+my $rfile_combined_rev = "./$rdir/".$prefixb."_plus_".$rprefix."_rev.vcf";
 my $exf0 = $prefixb."_plus_".$rprefix.".vcf";
 my $exf1 = $prefixb."_plus_".$rprefix.".vcf.gz";
 if(-e $rfile_combined){
@@ -192,7 +243,7 @@ foreach my $rfile1 (@eachRF1){
 }
 if(-e $rfile_combined){
 	my $rfile_combined_gz = $rfile_combined.".gz";
-	my $cmd = "bgzip -c $rfile_combined > $rfile_combined_gz";
+	my $cmd = "$hbinpath->{bgzip} -c $rfile_combined > $rfile_combined_gz";
 	print "! bgzip [$rfile_combined]...\n";
 	if(system($cmd) != 0){
 		print "! failed.\n";
@@ -222,7 +273,7 @@ if(! $skip2){
 	}
 	if(-e $rfile_combined2){
 		my $rfile_combined2_gz = $rfile_combined2.".gz";
-		my $cmd = "bgzip -c $rfile_combined2 > $rfile_combined2_gz";
+		my $cmd = "$hbinpath->{bgzip} -c $rfile_combined2 > $rfile_combined2_gz";
 		print "! bgzip [$rfile_combined2]...\n";
 		if(system($cmd) != 0){
 			print "! failed.\n";
@@ -234,8 +285,8 @@ if(! $skip2){
 }
 
 my $cmd_vgconst =<<"EOS";
-$hbinpath->{vg} construct -r ../$reffasta -v $exf0 > examplePanRef.vg
-$hbinpath->{vg} autoindex --workflow giraffe -r ../$reffasta -v $exf1 -p examplePanRef
+$hbinpath->{vg} construct -r $reffasta_local -v $exf0 > examplePanRef.vg
+$hbinpath->{vg} autoindex --workflow giraffe -r $reffasta_local -v $exf1 -p examplePanRef
 $hbinpath->{vg} index -L -x examplePanRef.xg examplePanRef.vg
 $hbinpath->{vg} snarls examplePanRef.xg > examplePanRef.snarls
 $hbinpath->{vg} gbwt -o examplePanRef.gbwt -Z examplePanRef.giraffe.gbz
@@ -269,10 +320,137 @@ EOS
 
 
 #-------------------------------------------------------------------------------
+sub Fix_invalidChars{
+my $ufile = shift;
+my $rfile = shift;
+
+if(-e $rfile){
+	print "! [$rfile] already presents, skip...\n";
+	return;
+}
+
+print "! reading [$ufile]...\n";
+my $fh;
+if($ufile =~ /\.gz/){
+	open($fh, "gzip -dc $ufile |") or die;
+}
+else{
+	open($fh, "<", $ufile) or die;
+}
+
+my $rl = "";
+my $cnt = 0;
+my $seg = 10000;
+my $add = $seg;
+while(my $line = <$fh>){
+	$line =~ s/\n//;
+	$line =~ s/\r//;
+	if(! $line){
+		next;
+	}
+	
+	if($line =~ /\#/){
+		$rl .= $line."\n";
+	}
+	else{
+		my @A = split(/\t/, $line);
+		my $numA = @A;
+		
+		$A[4] =~ s/[^ATCG]/N/g;
+		$A[5] =~ s/[^ATCG]/N/g;
+		$A[4] =~ tr/acgtn/ACGTN/;
+		$A[5] =~ tr/acgtn/ACGTN/;
+		
+		$rl .= join("\t", @A)."\n";
+		$cnt++;
+		if($cnt == $seg){
+			if($rl){
+				open(my $rfh, ">>", $rfile);
+				print $rfh $rl;
+				close $rfh;
+				$seg += $add;
+				$rl = "";
+			}
+		}
+	}
+}
+close $fh;
+
+if($rl){
+	open(my $rfh, ">>", $rfile);
+	print $rfh $rl;
+	close $rfh;
+	$seg += $add;
+	$rl = "";
+}
+
+print "! output [$rfile]\n";
+
+}
+
+
+#-------------------------------------------------------------------------------
+sub Get_samples_Vcfheader{
+my $ufile = shift;
+
+print "! reading sample info in [$ufile]...\n";
+my $fh;
+if($ufile =~ /\.gz/){
+	open($fh, "gzip -dc $ufile |") or die;
+}
+else{
+	open($fh, "<", $ufile) or die;
+}
+
+my $hash = {};
+my @SID;
+while(my $line = <$fh>){
+	$line =~ s/\n//;
+	$line =~ s/\r//;
+	
+	my @A = split(/\t/, $line);
+	my $numA = @A;
+	
+	if($line =~ /CHROM/){
+		for(my $i = 9; $i < $numA; $i++){
+			$hash->{$A[$i]} = 1;
+			push(@SID, $A[$i]);
+		}
+		last;
+	}
+}
+close $fh;
+
+my $num = @SID;
+print "! [$num] samples found\n";
+print " - [@SID]\n";
+
+return $hash;
+}
+
+
+#-------------------------------------------------------------------------------
+sub CpFile{
+my $reffasta = shift;
+my $rdir = shift;
+
+my @D = split(/\//, $reffasta);
+my $fname = pop(@D);
+
+if(-e $reffasta && -d $rdir){
+	system("cp $reffasta $rdir");
+}
+
+return $fname;
+}
+
+
+#-------------------------------------------------------------------------------
 sub Read_datalist{
 my $file = shift;
 my $datapath = shift;
 my $option = shift;
+my $hbasesamples = shift;
 my $gid_alias = shift;
 
 if(! $gid_alias || ! -e $gid_alias){
@@ -317,7 +495,6 @@ while(my $line = <$fh>){
 			next;
 		}
 		else{
-			$cnt++;
 			my $missing = 0;
 			for(my $i = 0; $i < $numA; $i++){
 				if($H[$i] eq 'qpsl' || $H[$i] eq 'qgff' || $H[$i] eq 'chralias' || $H[$i] eq 'prev_result'){
@@ -384,14 +561,21 @@ while(my $line = <$fh>){
 				my $ntmp3 = @tmp3;
 				my $qgff = $tmp3[$ntmp3 - 1];
 				
+				if(! $hash->{custom_prefix}){
+					$hash->{custom_prefix} = $qpref;
+				}
+				my $custom_prefix = $hash->{custom_prefix};
+				if(! $hbasesamples->{$custom_prefix}){
+					print " [$hash->{custom_prefix}] : skip as missing in base VCF\n";
+					next;
+				}
+				$cnt++;
+				
 				if($hash->{outdir} eq 'null'){
 					$hash->{outdir} = "result_asm2sv_".$dbpref."_vs_".$qpref;			# do not change this
 				}
 				
 				if($option eq 'check'){
-					if(! $hash->{custom_prefix}){
-						$hash->{custom_prefix} = $qpref;
-					}
 					if($datapath eq 'null'){
 						$hash->{geneSV} = $hash->{outdir}."/rev2sv/genebased_asm2sv_".$hash->{custom_prefix}.".vcf";
 						$setref = $hash->{dbfasta};
@@ -447,7 +631,7 @@ elsif($err == 0){
 	$err = 1;
 }
 if($err == 0){
-	print "! total [$cnt] samples\n";
+	print "! [$cnt] samples selected\n";
 }
 
 return (\@VF, $VF_str, $err, $setref);
@@ -488,7 +672,16 @@ while(my $line = <$fh>){
 		$header .= $line."\n";
 	}
 	else{
-		$rvcf .= $line."\n";
+#		$rvcf .= $line."\n";
+		my @A = split(/\t/, $line);
+		my $numA = @A;
+		
+		$A[4] =~ s/[^ATCG]/N/g;
+		$A[5] =~ s/[^ATCG]/N/g;
+		$A[4] =~ tr/acgtn/ACGTN/;
+		$A[5] =~ tr/acgtn/ACGTN/;
+		
+		$rvcf .= join("\t", @A)."\n";
 		$cnt++;
 		
 		if($cnt == $seg){
@@ -530,16 +723,19 @@ else{
 sub Batch_exec{
 my ($cmd, $sh, $logfile, $sid, $t) = @_;
 
+my $err = 0;
 if($cmd && $sh && $logfile){
 	print " thread [$t] : $sid ...\n";
 	if(system("$cmd > $logfile 2>&1") != 0){
 		print " thread [$t] : failed...\n";
+		$err++;
 	}
 	else{
 		print " thread [$t] : completed.\n";
 	}
 }
 
+return $err;
 }
 
 
@@ -654,63 +850,6 @@ if($file && $file ne 'null'){
 	return $tmp[$n - 1];
 }
 
-}
-
-
-#---------------------------------------------------------------------------------------
-sub Search_app2{
-my ($hbin, $script_path, $xp_wrapper) = @_;
-
-my @APP = keys(%{$hbin});
-@APP = sort {$a cmp $b} @APP;
-my $tmp = "_search_app_temp_";
-my $tmp2 = "_vercheck_";
-
-if($xp_wrapper == 0){
-	print "! checking PATH of required programs...\n";
-}
-
-my $hash = {};
-my $happ = {};
-foreach my $app (@APP){
-	my $Bin = $hbin->{$app};
-	foreach my $bin (@{$Bin}){
-		if(! $hash->{$bin} || ! -e $hash->{$bin}){
-			system("which $bin > $tmp");
-			system("find /usr/local/vg/bin/vg >> $tmp 2>&1");
-			
-			if(-e $tmp){
-				open(my $fh, "<", $tmp);
-				while(my $line = <$fh>){
-					$line =~ s/\n//;
-					$line =~ s/\r//;
-					
-					if($line && $line =~ /$bin/i){
-						$hash->{$bin} = $line;
-						last;
-					}
-				}
-				close $fh;
-				system("rm $tmp");
-			}
-		}
-	}
-	
-	foreach my $bin (@{$Bin}){
-		if($hash->{$bin} && -e $hash->{$bin}){
-			if($xp_wrapper == 0){
-				print " [$bin] = [$hash->{$bin}] <OK>\n";
-			}
-			$happ->{$app} = $hash->{$bin};
-		}
-		else{
-			print " NOT found [$bin], please check PATH\n";
-			$happ->{err} += 1;
-		}
-	}
-}
-
-return $happ;
 }
 
 

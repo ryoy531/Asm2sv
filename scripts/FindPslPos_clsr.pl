@@ -301,9 +301,9 @@ for(my $p = $p0; $p < $p1; $p++){
 										for(my $k = 0; $k < $numBLK; $k++){
 											if($L[8] eq '+'){
 												my $blk_qstart = $QS[$k];
-												my $blk_qend = $QS[$k] + $BLK[$k];
+												my $blk_qend = $QS[$k] + $BLK[$k] - 1;
 												my $blk_tstart = $TS[$k];
-												my $blk_tend = $TS[$k] + $BLK[$k];
+												my $blk_tend = $TS[$k] + $BLK[$k] - 1;
 												
 												if($TS[$k] <= $tmp_q2 && $tmp_q2 <= $blk_tend){
 													my $coef = ($blk_qend - $blk_qstart) / ($blk_tend - $blk_tstart);
@@ -315,10 +315,10 @@ for(my $p = $p0; $p < $p1; $p++){
 												}
 											}
 											elsif($L[8] eq '-'){
-												my $blk_qstart = $qSize - $QS[$k] - $BLK[$k];
+												my $blk_qstart = $qSize - $QS[$k] - ($BLK[$k] - 1);
 												my $blk_qend = $qSize - $QS[$k];
 												my $blk_tstart = $TS[$k];
-												my $blk_tend = $TS[$k] + $BLK[$k];
+												my $blk_tend = $TS[$k] + $BLK[$k] - 1;
 												
 												if($TS[$k] <= $tmp_q2 && $tmp_q2 <= $blk_tend){
 													my $coef = ($blk_qstart - $blk_qend) / ($blk_tend - $blk_tstart);
@@ -343,9 +343,9 @@ for(my $p = $p0; $p < $p1; $p++){
 										for(my $k = 0; $k < $numBLK; $k++){
 											if($L[8] eq '+'){
 												my $blk_qstart = $QS[$k];
-												my $blk_qend = $QS[$k] + $BLK[$k];
+												my $blk_qend = $QS[$k] + $BLK[$k] - 1;
 												my $blk_tstart = $TS[$k];
-												my $blk_tend = $TS[$k] + $BLK[$k];
+												my $blk_tend = $TS[$k] + $BLK[$k] - 1;
 												
 												if($TS[$k] <= $tmp_q3 && $tmp_q3 <= $blk_tend){
 													my $coef = ($blk_qend - $blk_qstart) / ($blk_tend - $blk_tstart);
@@ -357,10 +357,10 @@ for(my $p = $p0; $p < $p1; $p++){
 												}
 											}
 											elsif($L[8] eq '-'){
-												my $blk_qstart = $qSize - $QS[$k] - $BLK[$k];
+												my $blk_qstart = $qSize - $QS[$k] - ($BLK[$k] - 1);
 												my $blk_qend = $qSize - $QS[$k];
 												my $blk_tstart = $TS[$k];
-												my $blk_tend = $TS[$k] + $BLK[$k];
+												my $blk_tend = $TS[$k] + $BLK[$k] - 1;
 												
 												if($TS[$k] <= $tmp_q3 && $tmp_q3 <= $blk_tend){
 													my $coef = ($blk_qstart - $blk_qend) / ($blk_tend - $blk_tstart);

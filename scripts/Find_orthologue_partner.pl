@@ -47,6 +47,9 @@ if($err > 0){
 	die;
 }
 
+$bin_gffread =~ s/,/ /g;
+$bin_blat =~ s/,/ /g;
+
 $maxhit = 100;
 my $pcnt_th = 90;
 my $pcov_th = 1;
@@ -4169,7 +4172,7 @@ if(! $file){
 	print "! missing $str ...\n";
 	$err++;
 }
-elsif(! -e $file){
+elsif($file !~ /singularity,exec/ && ! -e $file){
 	print "! missing [$file] ...\n";
 	$err++;
 }
