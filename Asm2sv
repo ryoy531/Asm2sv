@@ -1,106 +1,153 @@
 #!/usr/bin/perl -w
 use strict;
 use warnings;
-use threads;
 use Cwd;
 use FindBin;
 use Getopt::Long;
-#use File::HomeDir;
+use File::HomeDir;
 use Sys::Hostname;
-
-my $version = "#------------------------------------------------------------\n";
-$version .= "Asm2sv version 1.71\n";
-$version .= "last update: [2024\/8\/14]\n";
-$version .= "copyright: ryoichi yano\n";
-$version .= "#------------------------------------------------------------\n";
-
-print "\n$version";
+use threads;
+use lib "$FindBin::Bin/scripts";
+use Personal_settings;
+use Personal_asm2sv;
+use Digest::SHA qw(hmac_sha256_hex);
 
 my $host = hostname();
-my $script_path = $FindBin::Bin;
-my $wpath = getcwd();
-my $status = "-";
-#my $HOME = File::HomeDir->my_home;
-my $bin_psl2sv = $script_path."/scripts/batch_psl2sv.pl";
-my $bin_psl2sv_clsr = $script_path."/scripts/batch_psl2sv_clsr.pl";
-my $bin_asm2sv = $script_path."/scripts/batch_asm2sv.pl";
-my $bin_FindCDS_mRNA = $script_path."/scripts/FindCDS_mRNA.pl";
-my $bin_findorf = $script_path."/scripts/findorf.pl";
-my $bin_psl2dot = $script_path."/scripts/psl2dot.pl";
-my $bin_Psl_tigPlot3 = $script_path."/scripts/Psl_tigPlot3.pl";
-my $bin_prepseq4annot = $script_path."/scripts/prepseq4annot.pl";
-my $bin_unitesummary = $script_path."/scripts/unitesummary.pl";
-my $bin_gfftolist = $script_path."/scripts/gfftolist.pl";
-my $bin_gffdiffpos = $script_path."/scripts/Gff3_diffIDpos_2files.pl";
-my $bin_updateref = $script_path."/scripts/updateref.pl";
-my $bin_Blast_BDH = $script_path."/scripts/Blast_BDH.pl";
-my $bin_Blast_NBDH = $script_path."/scripts/Blast_NBDH.pl";
-my $bin_qgff2partner = $script_path."/scripts/qgff2partner.pl";
-my $bin_rev2sv = $script_path."/scripts/rev2sv.pl";
+if($host =~ /gsc0/ || $host eq 'gsc10'){
+	$host = "shiho_gsc";
+}
+elsif($host =~ /cgrp/ || $host =~ /node\d{1,2}-/){
+	$host = "cgrp";
+}
 
-my $file_permission = Check_script_permission($script_path, $wpath);
-my $err_script = 0;
+my $default_sif = "container_ryv3a.sif";
+my $spsif = "";
+my $wpath = getcwd();
+my $user = getpwuid($>);
+my @ugroups = map { getgrgid($_) } split ' ', $);
+my @dstat = stat('.');
+my $dgrpinfo = $dstat[5];
+my $dir_group = getgrgid($dgrpinfo);
+my $default_ssdcache = "/media/localcache/data";
+$default_ssdcache = Personal_settings::FormatPath($default_ssdcache);
+my($sec, $min, $hour, $day, $month, $year) = localtime;
+$month = $month +1;
+$year = $year + 1900;
+my $dtstr = sprintf("%04s%02s%02s-%02s%02s%02s", $year, $month, $day, $hour, $min, $sec);
+my ($program_ver, $lastupdate, $copyright) = Personal_settings::Version();
+
+my $payload_global = $user.$wpath.$dtstr.rand(10).rand(10).rand(10).rand(10);
+my $hmackey_global = Personal_settings::CommonHmacKey();
+my $token_global = substr(hmac_sha256_hex($payload_global, $hmackey_global), 0, 10);
+
+my $version = "\n#------------------------------------------------------------\n";
+$version .= "  Asm2sv-pipeline $program_ver\n";
+$version .= "  last update  : [$lastupdate]\n";
+$version .= "  copyright    : [$copyright]\n";
+$version .= "  running on   : [$host]\n";
+$version .= "  working path : [$wpath]\n";
+$version .= "  user ID      : [$user]\n";
+$version .= "  dir group    : [$dir_group]\n";
+$version .= "#------------------------------------------------------------\n";
+
+print $version;
+
+my $script_path = $FindBin::Bin;
+my $sndms = $script_path."/../sndms.pl";
+my $huseraddr = Personal_settings::UsrAddr($user, $script_path);
+my $status = "";
+my $HOME = File::HomeDir->my_home;
+
+if( ($host eq 'shiho_gsc' && $user eq $dir_group && $wpath =~ /\/data2\//) || ($host eq 'cgrp' && $user eq $dir_group && $wpath =~ /\/ldshare\//) ){
+	my $dirname0 = Personal_settings::Prefix($wpath);
+	my $dirgrp0 = Personal_settings::Grpestimae($wpath, $host);
+	my $husrgroup = Personal_settings::Getgroup($user);
+	
+	print "\n#-----------------------------------------------------------------------------------#\n";
+	print "!!! WARNING: Your user name is identical to the group name of current directory.\n";
+	print " - directory          = [$dirname0]\n";
+	print " - user               = [$user] ***\n";
+	print " - current dir group  = [$dir_group] *** <- This should be changed!\n";
+	print " - candidate group    = [$dirgrp0]\n";
+#	print "\nTo change this, it needs to exec commands bellow:\n";
+#	print " \$ chown -R $user:$dirgrp0 ../$dirname0\n";
+#	print " \$ chmod g+s ../$dirname0\n";
+	print "#-----------------------------------------------------------------------------------#\n";
+	my $confirm_forcerm = "";
+	if($husrgroup->{$dirgrp0}){
+		print "! Change group name to [$dirgrp0] ? (y/N): ";
+		$confirm_forcerm = <STDIN>;
+	}
+	else{
+		$confirm_forcerm = "n";
+	}
+	if($confirm_forcerm !~ /y/i){
+		if($host eq 'shiho_gsc'){
+			print "\n! Unable to run pipeline unless changing dir group setting under the '/data2/' directory in [$host]\n";
+		}
+		else{
+			print "\n! Unable to run pipeline unless changing dir group setting under the '/ldshare/' directory in [$host]\n";
+		}
+		print "! stop script...\n\n";
+		exit(0);
+	}
+	else{
+		print "\n";
+		my $cmdgrp0 = "chmod 770 -R ./";
+		my $cmdgrp1 = "chown -R $user:$dirgrp0 ./";
+		my $cmdgrp2 = "chmod g+s ./";
+		my $errd = 0;
+		$errd += Personal_settings::PrintExec($cmdgrp0);
+		$errd += Personal_settings::PrintExec($cmdgrp1);
+		$errd += Personal_settings::PrintExec($cmdgrp2);
+		if($errd > 0){
+			print "! error : dir group could not be modified.\n";
+			exit(0);
+		}
+		else{
+			$dir_group = $dirgrp0;
+			sleep(3);
+		}
+	}
+}
+
+my $file_permission = Personal_settings::Check_script_permission($script_path, $HOME, $user);
 if($file_permission > 0){
-	print "\n! abort script due to the file permission misconfiguration...\n";
+	print "! abort script due to the file permission misconfiguration...\n";
+	$status = "missing";
 	goto END;
 }
-if(! -e $bin_psl2sv){
-	print "\n! missing [$bin_psl2sv]...\n";
-	$err_script++;
+
+my $hbin = {};
+$hbin->{bin_psl2sv}[0] = $script_path."/scripts/batch_psl2sv.pl";
+$hbin->{bin_asm2sv}[0] = $script_path."/scripts/batch_asm2sv.pl";
+$hbin->{bin_FindCDS_mRNA}[0] = $script_path."/scripts/FindCDS_mRNA.pl";
+$hbin->{bin_findorf}[0] = $script_path."/scripts/findorf.pl";
+$hbin->{bin_psl2dot}[0] = $script_path."/scripts/psl2dot.pl";
+$hbin->{bin_Psl_tigPlot3}[0] = $script_path."/scripts/Psl_tigPlot3.pl";
+$hbin->{bin_prepseq4annot}[0] = $script_path."/scripts/prepseq4annot.pl";
+$hbin->{bin_unitesummary}[0] = $script_path."/scripts/unitesummary.pl";
+$hbin->{bin_gfftolist}[0] = $script_path."/scripts/gfftolist.pl";
+$hbin->{bin_gffdiffpos}[0] = $script_path."/scripts/Gff3_diffIDpos_2files.pl";
+$hbin->{bin_updateref}[0] = $script_path."/scripts/updateref.pl";
+$hbin->{bin_Blast_BDH}[0] = $script_path."/scripts/Blast_BDH.pl";
+$hbin->{bin_Blast_NBDH}[0] = $script_path."/scripts/Blast_NBDH.pl";
+$hbin->{bin_qgff2partner}[0] = $script_path."/scripts/qgff2partner.pl";
+$hbin->{bin_rev2sv}[0] = $script_path."/scripts/rev2sv.pl";
+$hbin->{bin_unifya2vcf}[0] = $script_path."/scripts/unifya2vcf.pl";
+$hbin->{bin_prisearchSV}[0] = $script_path."/scripts/prisearch-SV.pl";
+$hbin->{bin_defineSVregion}[0] = $script_path."/scripts/defineSVregion.pl";
+
+if($spsif && -e $spsif){
+	$hbin->{container_sif}[0] = $spsif;
 }
-#if($host eq 'cluster1' && ! -e $bin_psl2sv_clsr){
-#	print "\n! missing [$bin_psl2sv_clsr]...\n";
-#	$err_script++;
-#}
-if(! -e $bin_asm2sv){
-	print "\n! missing [$bin_asm2sv]...\n";
-	$err_script++;
+else{
+	$hbin->{container_sif}[0] = $default_sif;
 }
-if(! -e $bin_FindCDS_mRNA){
-	print "\n! missing [$bin_FindCDS_mRNA]...\n";
-	$err_script++;
-}
-if(! -e $bin_findorf){
-	print "\n! missing [$bin_findorf]...\n";
-	$err_script++;
-}
-if(! -e $bin_psl2dot){
-	print "\n! missing [$bin_psl2dot]...\n";
-	$err_script++;
-}
-if(! -e $bin_Psl_tigPlot3){
-	print "\n! missing [$bin_Psl_tigPlot3]...\n";
-	$err_script++;
-}
-if(! -e $bin_prepseq4annot){
-	print "\n! missing [$bin_prepseq4annot]...\n";
-	$err_script++;
-}
-if(! -e $bin_unitesummary){
-	print "\n! missing [$bin_unitesummary]...\n";
-	$err_script++;
-}
-if(! -e $bin_gfftolist){
-	print "\n! missing [$bin_gfftolist]...\n";
-	$err_script++;
-}
-if(! -e $bin_Blast_BDH){
-	print "\n! missing [$bin_Blast_BDH]...\n";
-	$err_script++;
-}
-if(! -e $bin_Blast_NBDH){
-	print "\n! missing [$bin_Blast_NBDH]...\n";
-	$err_script++;
-}
-if(! -e $bin_qgff2partner){
-	print "\n! missing [$bin_qgff2partner]...\n";
-	$err_script++;
-}
-if(! -e $bin_rev2sv){
-	print "\n! missing [$bin_rev2sv]...\n";
-	$err_script++;
-}
-if($err_script > 0){
+
+my $hbinpath = Personal_settings::Search_app2($hbin, $script_path, $HOME, 1, $user, $token_global);
+if($hbinpath->{err}){
+	print "! abort script due to missing program(s) or version inconsistency...\n";
 	goto END;
 }
 
@@ -109,64 +156,168 @@ if(! $ARGV[0]){
 	$status = "missing";
 	goto END;
 }
-elsif($ARGV[0] ne 'run' && $ARGV[0] ne 'check' && $ARGV[0] ne 'makecmd' && $ARGV[0] ne 'unite' && $ARGV[0] ne 'plot' && $ARGV[0] ne 'gfftolist' && $ARGV[0] ne 'updateref' && $ARGV[0] ne 'findgene'){
+elsif($ARGV[0] ne 'run' && $ARGV[0] ne 'check' && $ARGV[0] ne 'makecmd' && $ARGV[0] ne 'makelist' && $ARGV[0] ne 'unite' && $ARGV[0] ne 'unifya2vcf' && $ARGV[0] ne 'plot' && $ARGV[0] ne 'gfftolist' && $ARGV[0] ne 'updateref' && $ARGV[0] ne 'findgene' && $ARGV[0] ne 'inspect-SV' && $ARGV[0] ne 'pg-integrate'){
 	Help(1, "null");
 	$status = "missing";
 	goto END;
 }
-elsif($ARGV[0] eq 'run'){
-	#---------------------------------------------------------//
-	my $dir;
-	my $dbfasta;
-	my $dbgff;
-	my $genelist;
-	my $qfasta;
-	my $qgff;
-	my $qpsl;
-	my $chrinfo;
-	my $gid_alias;
-	my $outplot;
-	my $prev_tsv;
-	my $neighbor_tlen;
-	my $cluster;
-	my $cpu;
-	my $cpu_orf;
-	my $stop_after_psl;
-	my $redo_examine;
-	my $redo_orfsearch;
-	my $do_rev2sv;
-	my $sample_uniqueID;
-	my $help;
-	my $test;
-	my $skip_orfsearch;
-	my $strict_chr_identical;
-
-	GetOptions('--refseq=s' => \$dbfasta, '--gff=s' => \$dbgff, '--list=s' => \$genelist, '--qfasta=s' => \$qfasta, '--sgff=s' => \$qgff, '--alignpsl=s' => \$qpsl, '--output_dir=s' => \$dir, '--neighbor=i' => \$neighbor_tlen, '--thread=i' => \$cpu, '--xthread=i' => \$cpu_orf, '--chrinfo=s' => \$chrinfo, '--IDalias=s' => \$gid_alias, '--dataID=s' => \$sample_uniqueID, '--plot=s' => \$outplot, '--prev=s' => \$prev_tsv, '--1' => \$cluster, '--5' => \$redo_examine, '--7' => \$redo_orfsearch, '--9' => \$stop_after_psl, '--vcf' => \$do_rev2sv, '--wo_orfsearch' => \$skip_orfsearch, '--help' => \$help);
-
-	if($cluster){
-		$host = "cluster1";
+#>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+elsif($ARGV[0] eq 'makelist'){
+	my ($target_dir, $basefa, $basegff, $rcsv, $rchrf, $cpu, $help);
+	GetOptions('--dir=s' => \$target_dir, '--refseq=s' => \$basefa, '--gff=s' => \$basegff, '--thread=i' => \$cpu, '--help' => \$help);
+	
+	my $hrefs = {};
+	my $missing_file = 0;
+	if(! $target_dir || (! $basefa || ! -e $basefa) || (! $basegff || ! -e $basegff) ){
+		if(! $target_dir){
+			print "\n! missing --dir [target dir]\n";
+			$missing_file++;
+		}
+		if(! $basefa || ! -e $basefa){
+			print "\n! missing --refseq [fasta]\n";
+			$missing_file++;
+		}
+		if(! $basegff || ! -e $basegff){
+			print "\n! missing --gff [gff]\n";
+			$missing_file++;
+		}
+	}
+	else{
+		$target_dir = Personal_settings::FormatPath($target_dir);
+		if(! -d $target_dir){
+			print "\n! missing --dir [target dir]\n";
+			$missing_file++;
+		}
+		else{
+			$hrefs = Personal_settings::TryFindRefs($target_dir, $wpath);
+			if($hrefs->{err_input}){
+				print "\n! list format error\n";
+				$missing_file++;
+			}
+			else{
+				print " -> <looks good>\n";
+			}
+		}
+	}
+	if($host eq 'shiho_gsc'){
+		$cpu = Personal_settings::Set_cputh($cpu, 8, 8, 8, 8);
+	}
+	else{
+		$cpu = Personal_settings::Set_cputh($cpu, 16, 16, 16, 16);
 	}
 	
-	print "\n";
-	if(! $dbfasta || ! -e $dbfasta){
-		print "! missing db fasta\n";
-		$status = "missing";
+	if($missing_file > 0 || $help){
+		Help('l', $ARGV[0]);
+		goto END;
 	}
-	if(! $dbgff || ! -e $dbgff){
-		print "! missing db gff\n";
-		$status = "missing";
+	
+	my @D = split(/\//, $basefa);
+	pop(@D);
+	my $dpath = join("/", @D);
+	my $prefixg = Personal_settings::Prefix($basegff);
+	$rcsv = $dpath."/list_gene_".$prefixg.".csv";
+	my $cmd = "$hbinpath->{bin_gfftolist} $basegff $rcsv";
+	print "\n! cmd=[$cmd]\n";
+	if(system($cmd) != 0){
+		print "! failed.\n";
+		goto END;
 	}
-	if(! $genelist || ! -e $genelist){
-		print "! missing target gene ID list\n";
-		$status = "missing";
+	
+	my $prefixr = Personal_settings::Prefix($basefa);
+	my $hdata = $hrefs->{numi};
+	my @Ord = keys(%{$hdata});
+	@Ord = sort {$a <=> $b} @Ord;
+	
+	my $rl = "dbfasta,dbgff,genelist,qfasta,qgff,qpsl,outdir,custom_prefix\n";
+	foreach my $nq (@Ord){
+		my $prefixqr = Personal_settings::Prefix($hdata->{$nq}{fasta});
+		my $prefixqg = Personal_settings::Prefix($hdata->{$nq}{gff});
+		
+		if( ($prefixqr eq $prefixr && $prefixqg ne $prefixg) || ($prefixqr ne $prefixr && $prefixqg eq $prefixg) ){
+			print "\n! error : unmatching fasta/GFF combination...\n";
+			print " -> expected [$prefixqr] [$prefixqg] but [$prefixr] [$prefixg]\n";
+			Personal_settings::Rm($rcsv);
+			goto END;
+		}
+		
+		my $outdir = "asm2sv_".$hdata->{$nq}{prefix};
+		my $qpsl = $dpath."/lastal_q-".$prefixqr."_DB-".$prefixr.".psl";
+		if(! -e $qpsl){
+			$qpsl = "-";
+		}
+		$rl .= "$basefa,$basegff,$rcsv,$hdata->{$nq}{fasta},$hdata->{$nq}{gff},$qpsl,$outdir,$hdata->{$nq}{prefix}\n";
 	}
-	if(! $qfasta){
-		print "! missing query fasta\n";
-		$status = "missing";
+	
+	my $rf = "query_list_".$hrefs->{num_genomes}."-genomes_Asm2sv.csv";
+	Personal_settings::SAVE($rf, $rl);
+	
+	print "\n! inspect seq names...\n";
+	my $d = int($hrefs->{num_genomes} / $cpu) + 1;
+	if($hrefs->{num_genomes} % $cpu == 0){
+		$d = int($hrefs->{num_genomes} / $cpu);
 	}
-	elsif(! -e $qfasta){
-		print "! missing query fasta [$qfasta]\n";
-		$status = "missing";
+	
+	my $listspfa = "";
+	for(my $i = 0; $i < $d; $i++){
+		my $p0 = $i * $cpu;
+		my $p1 = ($i + 1) * $cpu;
+		
+		my $thrs = [];
+		for(my $j = $p0; $j < $p1; $j++){
+			if(defined $Ord[$j]){
+				my $nq = $Ord[$j];
+				my $prefixqr = Personal_settings::Prefix($hdata->{$nq}{fasta});
+				my $thr = threads->new(\&Personal_asm2sv::Inspect_seqname, $hdata->{$nq}{fasta}, "n", $prefixqr, "null", "null", $j);
+				push(@{$thrs}, $thr);
+			}
+		}
+		if(@{$thrs}){
+			foreach my $thr (@{$thrs}){
+				$listspfa .= $thr->join();
+			}
+		}
+	}
+	
+	$rchrf = $dpath."/chrinfo_".$hrefs->{num_genomes}."-genomes.tsv";
+	Personal_settings::SAVE($rchrf, $listspfa);
+}
+#>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+elsif($ARGV[0] eq 'run' || $ARGV[0] eq 'check'){
+	#---------------------------------------------------------//
+	my ($dir, $dbfasta, $dbgff, $genelist, $qfasta, $qgff, $qpsl, $mgsv_gff, $chrinfo, $gid_alias, $outplot, $prev_tsv, $neighbor_tlen, $cluster, $cpu, $cpu_orf, $stop_after_psl, $redo_examine, $redo_orfsearch, $do_rev2sv, $sample_uniqueID, $help, $test, $skip_orfsearch, $strict_chr_identical);
+	GetOptions('--refseq=s' => \$dbfasta, '--gff=s' => \$dbgff, '--list=s' => \$genelist, '--qfasta=s' => \$qfasta, '--sgff=s' => \$qgff, '--mgsv=s' => \$mgsv_gff, '--alignpsl=s' => \$qpsl, '--output_dir=s' => \$dir, '--neighbor=i' => \$neighbor_tlen, '--thread=i' => \$cpu, '--xthread=i' => \$cpu_orf, '--chrinfo=s' => \$chrinfo, '--IDalias=s' => \$gid_alias, '--dataID=s' => \$sample_uniqueID, '--plot=s' => \$outplot, '--prev=s' => \$prev_tsv, '--1' => \$cluster, '--5' => \$redo_examine, '--7' => \$redo_orfsearch, '--9' => \$stop_after_psl, '--vcf' => \$do_rev2sv, '--wo_orfsearch' => \$skip_orfsearch, '--help' => \$help);
+	
+	my $missing_file = 0;
+	if(! defined $mgsv_gff){
+		$mgsv_gff = "null";
+	}
+	elsif(! -e $mgsv_gff){
+		print "\n! missing speficied file [$mgsv_gff]\n";
+		$missing_file++;
+	}
+	
+	$missing_file += Personal_settings::CheckFile($dbfasta, "\n! missing db fasta\n");
+	$missing_file += Personal_settings::CheckFile($qfasta, "\n! missing query fasta\n");
+	
+	if($mgsv_gff eq 'null'){
+		$missing_file += Personal_settings::CheckFile($dbgff, "\n! missing db gff\n");
+	}
+	else{
+		if(! $dbgff){
+			$dbgff = "null";
+		}
+		elsif(! -e $dbgff){
+			print "\n! missing speficied file [$dbgff]\n";
+			$missing_file++;
+		}
+	}
+	
+	if(! $genelist){
+		$genelist = "null";
+	}
+	elsif(! -e $genelist){
+		print "\n! missing speficied file [$genelist]\n";
+		$missing_file++;
 	}
 	if(! $qpsl || ! -e $qpsl){
 		$qpsl = "null";
@@ -191,8 +342,8 @@ elsif($ARGV[0] eq 'run'){
 		$strict_chr_identical = "false";
 	}
 	elsif(! -e $chrinfo){
-		print "! missing speficied file [$chrinfo]\n";
-		$status = "missing";
+		print "\n! missing speficied file [$chrinfo]\n";
+		$missing_file++;
 	}
 	else{
 		$strict_chr_identical = "true";
@@ -201,20 +352,20 @@ elsif($ARGV[0] eq 'run'){
 		$gid_alias = "null";
 	}
 	elsif(! -e $gid_alias){
-		print "! missing speficied file [$gid_alias]\n";
-		$status = "missing";
+		print "\n! missing speficied file [$gid_alias]\n";
+		$missing_file++;
 	}
 	if($do_rev2sv && ! $sample_uniqueID){
-#		print "! missing --dataID, unique ID described in output VCF as sample name\n";
-#		$status = "missing";
+#		print "\n! missing --dataID, unique ID described in output VCF as sample name\n";
+#		$missing_file++;
 		$sample_uniqueID = "null";
 		
 		if($chrinfo eq 'null' || ! -e $chrinfo){
 			print "! --chrinfo [csv file] is necessary if --vcf is invoked.\n";
-			$status = "missing";
+			$missing_file++;
 		}
 	}
-	if($status eq 'missing'){
+	if($missing_file > 0){
 		Help(2, $ARGV[0]);
 		goto END;
 	}
@@ -226,39 +377,15 @@ elsif($ARGV[0] eq 'run'){
 		$prev_tsv = "null";
 	}
 	
-	unless($neighbor_tlen){
-		$neighbor_tlen = 5000;
-	}
-	elsif($neighbor_tlen =~ /\D/){
-		$neighbor_tlen = 5000;
-	}
-	elsif($neighbor_tlen < 1000){
-		$neighbor_tlen = 5000;
-	}
-	elsif($neighbor_tlen > 10000){
-		$neighbor_tlen = 10000;
-	}
+	$neighbor_tlen = Personal_settings::SetInt($neighbor_tlen, 5000, 1000, 10000);
 	
-	unless($cpu){
-		$cpu = 16;
+	if($host eq 'shiho_gsc'){
+		$cpu = Personal_settings::Set_cputh($cpu, 16, 16, 16, 16);
+		$cpu_orf = Personal_settings::Set_cputh($cpu_orf, 16, 16, 16, 16);
 	}
-	elsif($cpu =~ /\D/){
-		$cpu = 16;
-	}
-	elsif($cpu < 0){
-		$cpu = 16;
-	}
-	elsif($cpu > 128){
-		$cpu = 128;
-	}
-	unless($cpu_orf){
-		$cpu_orf = $cpu;
-	}
-	elsif($cpu_orf > $cpu){
-		$cpu_orf = $cpu;
-	}
-	elsif($cpu_orf < 0){
-		$cpu_orf = 1;
+	else{
+		$cpu = Personal_settings::Set_cputh($cpu, 16, 16, 96, 96);
+		$cpu_orf = Personal_settings::Set_cputh($cpu_orf, 16, 16, $cpu, $cpu);
 	}
 	unless($test){
 		$test = 0;
@@ -267,7 +394,7 @@ elsif($ARGV[0] eq 'run'){
 	my $fintxt = $script_path."/etc/fin.txt";
 #	my $fintxt = "./fin.txt";
 	if(-e $fintxt){
-		my $judge_fin = Check_finishedlist($fintxt, $dir);
+		my $judge_fin = Personal_asm2sv::Check_finishedlist($fintxt, $dir);
 		if($judge_fin eq 'true'){
 			print "! skip analysis because -o [$dir] listed in [$fintxt]...\n";
 			goto END;
@@ -277,7 +404,9 @@ elsif($ARGV[0] eq 'run'){
 	my $log;
 	$log .= "! reference fasta     : [$dbfasta]\n";
 	$log .= "! reference Gff       : [$dbgff]\n";
-	$log .= "! target gene list    : [$genelist]\n";
+	if($genelist ne 'null'){
+		$log .= "! target gene list    : [$genelist]\n";
+	}
 	$log .= "! query fasta         : [$qfasta]\n";
 	$log .= "! query Gff           : [$qgff]\n";
 	$log .= "! query psl           : [$qpsl]\n";
@@ -291,45 +420,45 @@ elsif($ARGV[0] eq 'run'){
 	if($sample_uniqueID && $sample_uniqueID ne 'null'){
 		$log .= "! sample ID           : [$sample_uniqueID]\n";
 	}
+	if($mgsv_gff ne 'null'){
+		$log .= "! large SV Gff        : [$mgsv_gff]\n";
+	}
 	$log .= "! previous result     : [$prev_tsv]\n";
 
-	print $log,"\n";
-
-	my @APP;
-	push(@APP, "samtools");
-	push(@APP, "gffread");
-	push(@APP, "gth");
-	push(@APP, "blat");
-	push(@APP, "blat2hints");
-	push(@APP, "matcher");
-	push(@APP, "lastdb");
-	push(@APP, "lastal");
-	push(@APP, "makeblastdb");
-	push(@APP, "blastn");
-	push(@APP, "blastp");
-	push(@APP, "maf-convert");
-	push(@APP, "miniprot");
-	push(@APP, "minimap2");
-	push(@APP, "sniffles");
+	print "\n$log";
 	
-	my $hbin = {};
-	foreach my $app (@APP){
-		$hbin->{$app}[0] = $app;
-	}
-	my $hpath = {};
-	my $hbinpath = Search_app2($hbin, \@APP, $hpath, $script_path, "");
+	print "\n! checking PATH of required programs...\n";
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "samtools", $wpath, $host, $HOME, $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "gffread", $wpath, $host, $HOME, $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "gth", $wpath, $host, $HOME, $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "blat", $wpath, $host, $HOME, $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "blat2hints", $wpath, $host, $HOME, $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "matcher", $wpath, $host, $HOME, $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "lastdb", $wpath, $host, $HOME, $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "lastal", $wpath, $host, $HOME, $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "makeblastdb", $wpath, $host, $HOME, $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "blastn", $wpath, $host, $HOME, $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "blastp", $wpath, $host, $HOME, $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "maf-convert", $wpath, $host, $HOME, $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "miniprot", $wpath, $host, $HOME, $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "minimap2", $wpath, $host, $HOME, $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "sniffles", $wpath, $host, $HOME, $user, $token_global);
+	
 	if($hbinpath->{err}){
-		print "! abort script due to missing program(s)..., please confirm program is in PATH.\n";
+		print "! abort script due to missing program(s) or version inconsistency...\n";
 		goto END;
 	}
+	
+	print "\n! All programs found (looks good)\n";
+	
 	if($ARGV[0] eq 'check'){
-		print "\n! All OK. Finish 'check' here.\n";
 		goto END;
 	}
 	
 	#---------------------------------------------------------------//
-	my $dbpref = Path2pref($dbfasta);
-	my $qpref = Path2pref($qfasta);
+	my $dbpref = Personal_asm2sv::Path2pref($dbfasta);
+	my $qpref = Personal_asm2sv::Path2pref($qfasta);
+	my $mgsvpref = Personal_asm2sv::Path2pref($mgsv_gff);
 	
 	unless($dir){
 		$dir = "result_asm2sv_".$dbpref."_vs_".$qpref;			# do not change this
@@ -356,17 +485,33 @@ elsif($ARGV[0] eq 'run'){
 	
 	my $lowth = 0.95;
 	my $upth = 1.05;
-	
-	$dbfasta = CpFile($dbfasta);
-	$dbgff = CpFile($dbgff);
-	$genelist = CpFile($genelist);
-	$qfasta = CpFile($qfasta);
-	$qgff = CpFile($qgff);
-	$qpsl = CpFile($qpsl);
-	$chrinfo = CpFile($chrinfo);
-	$gid_alias = CpFile($gid_alias);
-	$prev_tsv = CpFile($prev_tsv);
 	my $judge_orft0 = "false";
+	my $mgsv_list = "null";
+	
+	$dbfasta = Personal_asm2sv::CpFile($dbfasta);
+	$dbgff = Personal_asm2sv::CpFile($dbgff);
+	$qfasta = Personal_asm2sv::CpFile($qfasta);
+	$qgff = Personal_asm2sv::CpFile($qgff);
+	$qpsl = Personal_asm2sv::CpFile($qpsl);
+	$chrinfo = Personal_asm2sv::CpFile($chrinfo);
+	$gid_alias = Personal_asm2sv::CpFile($gid_alias);
+	$prev_tsv = Personal_asm2sv::CpFile($prev_tsv);
+	
+	if($genelist ne 'null'){
+		$genelist = Personal_asm2sv::CpFile($genelist);
+	}
+	elsif($dbgff ne 'null'){
+		$genelist = Personal_asm2sv::Open_gff2($dbgff, "makelist");
+	}
+	
+#	($mgsv_gff, $mgsv_list) = Personal_asm2sv::Cp_and_reformat($mgsv_gff);
+	
+	if(! $qpsl || ! -e $qpsl){
+		my $tmp_candpsl = "../data/lastal_q-".$qpref."_DB-".$dbpref.".psl";
+		if(-e $tmp_candpsl){
+			$qpsl = Personal_asm2sv::CpFile($tmp_candpsl);
+		}
+	}
 	
 	for(my $i = 0; $i < $ntry; $i++){
 		print "\n#############################################################\n";
@@ -383,7 +528,7 @@ elsif($ARGV[0] eq 'run'){
 		my $rfile = "./$subdir/summary_genome2sv_".$subdir."_".$qpref.".tsv";
 		
 		if(-e $rfile){
-			if($skip_orfsearch){
+			if($skip_orfsearch || $do_rev2sv){
 				print "! [$rfile] already exists, skip round [$i]...\n";
 				next;
 			}
@@ -391,7 +536,7 @@ elsif($ARGV[0] eq 'run'){
 				print "! --7 is invoked...\n";
 				my $backup = $rfile.".backup";
 				system("cp $rfile $backup");
-				ResetORFresult($rfile);
+				Personal_asm2sv::ResetORFresult($rfile);
 			}
 		}
 		
@@ -402,19 +547,16 @@ elsif($ARGV[0] eq 'run'){
 			if($prev_tsv && -e $prev_tsv){
 				print "! found previous result [$prev_tsv]\n";
 				my $hprev = {};
-				$hprev = CollectPrevJudge_v3($prev_tsv, $hprev, $i, 0, $dbgff, $hbinpath, $dbpref, $dbfasta, "prev", $lowth, $upth);
+				$hprev = Personal_asm2sv::CollectPrevJudge_v3($prev_tsv, $hprev, $i, 0, $dbgff, $hbinpath, $dbpref, $dbfasta, "prev", $lowth, $upth);
 				
 				$tmplist = "list_absentJudge_$i.csv";
-				my $cnt_absent = Search_absentJudge($hprev, $genelist, $tmplist);
+				my $cnt_absent = Personal_asm2sv::Search_absentJudge($hprev, $genelist, $tmplist);
 			}
 			
 			if(-e $tmplist){
 				my $cmd;
 				if($qpsl && -e $qpsl){
-#					if($host eq 'cluster1'){
-#						$bin_psl2sv = $bin_psl2sv_clsr;
-#					}
-					$cmd = "$bin_psl2sv -d $dbfasta -g $dbgff -l $tmplist -q $qfasta -a $qpsl -t $cpu --span $initspan -o $subdir";
+					$cmd = "$hbinpath->{bin_psl2sv} -d $dbfasta -g $dbgff -l $tmplist -q $qfasta -a $qpsl -t $cpu --span $initspan -o $subdir";
 					
 					if($neighbor_tlen){
 						$cmd .= " --neighbor $neighbor_tlen";
@@ -459,17 +601,17 @@ elsif($ARGV[0] eq 'run'){
 			my $hprev = {};
 			if($prev_tsv && -e $prev_tsv){
 				print "! found previous result [$prev_tsv]\n";
-				$hprev = CollectPrevJudge_v3($prev_tsv, $hprev, $i, 0, $dbgff, $hbinpath, $dbpref, $dbfasta, "prev", $lowth, $upth);
+				$hprev = Personal_asm2sv::CollectPrevJudge_v3($prev_tsv, $hprev, $i, 0, $dbgff, $hbinpath, $dbpref, $dbfasta, "prev", $lowth, $upth);
 			}
 			for(my $j = 0; $j < $i; $j++){
 				my $prevdir = "round_$j";
 				my $rfile_prev = "./round_$j/summary_genome2sv_".$prevdir."_".$qpref.".tsv";
 				if(-e $rfile_prev){
-					$hprev = CollectPrevJudge_v3($rfile_prev, $hprev, $i, $j, $dbgff, $hbinpath, $dbpref, $dbfasta, "current", $lowth, $upth);
+					$hprev = Personal_asm2sv::CollectPrevJudge_v3($rfile_prev, $hprev, $i, $j, $dbgff, $hbinpath, $dbpref, $dbfasta, "current", $lowth, $upth);
 				}
 			}
 			$tmplist = "list_absentJudge_$i.csv";
-			my $cnt_absent = Search_absentJudge($hprev, $genelist, $tmplist);
+			my $cnt_absent = Personal_asm2sv::Search_absentJudge($hprev, $genelist, $tmplist);
 			
 			my $neighbor_tlen_tmp = $neighbor_tlen;
 			if($hinitspan->{$i} < $neighbor_tlen){
@@ -477,7 +619,7 @@ elsif($ARGV[0] eq 'run'){
 			}
 			
 			if(-e $tmplist && $cnt_absent > 0){
-				my $cmd = "$bin_asm2sv -d $dbfasta -g $dbgff -l $tmplist -q $qfasta --cpu $cpu --span $initspan -o $subdir";
+				my $cmd = "$hbinpath->{bin_asm2sv} -d $dbfasta -g $dbgff -l $tmplist -q $qfasta --cpu $cpu --span $initspan -o $subdir";
 				if($neighbor_tlen_tmp){
 					$cmd .= " --neighbor $neighbor_tlen_tmp";
 				}
@@ -502,10 +644,10 @@ elsif($ARGV[0] eq 'run'){
 					goto END;
 				}
 				
-				Delete_gabbage("./$subdir/$qpref/*.maf");
-				Delete_gabbage("./$subdir/$qpref/*.psl");
-				Delete_gabbage("./$subdir/$qpref/*.fasta");
-				Delete_gabbage("./$subdir/$qpref/*.blast");
+				Personal_asm2sv::Delete_gabbage("./$subdir/$qpref/*.maf");
+				Personal_asm2sv::Delete_gabbage("./$subdir/$qpref/*.psl");
+				Personal_asm2sv::Delete_gabbage("./$subdir/$qpref/*.fasta");
+				Personal_asm2sv::Delete_gabbage("./$subdir/$qpref/*.blast");
 			}
 		}
 	}
@@ -514,7 +656,7 @@ elsif($ARGV[0] eq 'run'){
 	my $hcollect = {};
 	if($prev_tsv && -e $prev_tsv){
 		print "! found previous result [$prev_tsv]\n";
-		$hcollect = CollectPrevResult($prev_tsv);
+		$hcollect = Personal_asm2sv::CollectPrevResult($prev_tsv);
 	}
 	for(my $j = 0; $j < $ntry; $j++){
 		if($hinitspan->{$j} < $neighbor_tlen){			# skip $hinitspan->{$i}=1000 if -n 5000
@@ -528,7 +670,7 @@ elsif($ARGV[0] eq 'run'){
 		my $rfile_gff = "./round_$j/predicted_revised_".$qpref.".gff";
 		if(-e $rfile_prev){
 			print " [$j] | $hinitspan->{$j} >= $neighbor_tlen : [$rfile_prev]\n";
-			$hcollect = CollectResult($rfile_prev, $hcollect, $hinitspan->{$j}, $j, $rfile_orf, $rfile_gff, $qpref, $lowth, $upth);
+			$hcollect = Personal_asm2sv::CollectResult($rfile_prev, $hcollect, $hinitspan->{$j}, $j, $rfile_orf, $rfile_gff, $qpref, $lowth, $upth);
 			
 			if(! $hcollect->{with_gff}){
 				$hcollect->{with_gff} = 0;
@@ -540,7 +682,7 @@ elsif($ARGV[0] eq 'run'){
 		}
 	}
 
-	my $hdbgff = Open_gff2($dbgff);
+	my $hdbgff = Personal_asm2sv::Open_gff2($dbgff);
 	my $g2tdb = $hdbgff->{g2t};
 
 	my $rfile_old = "rev_summary_genome2sv_".$qpref.".tsv";
@@ -560,16 +702,16 @@ elsif($ARGV[0] eq 'run'){
 	my $rvcf_final = "genebased_asm2sv_".$qpref.".vcf";
 	
 	if($hcollect->{err}){
-		Rm($rfile_final);
-		Rm($rorf_final);
-		Rm($rgff_final);
+		Personal_asm2sv::Rm($rfile_final);
+		Personal_asm2sv::Rm($rorf_final);
+		Personal_asm2sv::Rm($rgff_final);
 	}
 	else{
-		Summarize_result($hcollect, $genelist, $dbpref, $qpref, $g2tdb, $rfile_final, $log_final, $neighbor_tlen, $skip_orfsearch, $rorf_final, $rgff_final);
-		FixGff($rgff_final);
+		Personal_asm2sv::Summarize_result($hcollect, $genelist, $dbpref, $qpref, $g2tdb, $rfile_final, $log_final, $neighbor_tlen, $skip_orfsearch, $rorf_final, $rgff_final);
+		Personal_asm2sv::FixGff($rgff_final);
 		
 		if($gid_alias && $gid_alias ne 'null' && -e $gid_alias){
-			ConvertGID_final_summary($rfile_final, $gid_alias);
+			Personal_asm2sv::ConvertGID_final_summary($rfile_final, $gid_alias);
 		}
 	}
 	
@@ -587,8 +729,8 @@ elsif($ARGV[0] eq 'run'){
 				unless(-e $subdir){
 					system("mkdir $subdir");
 				}
-				my $cmd = "$bin_rev2sv $dbfasta $qfasta $rfile_final $cpu $subdir $rvcf_candidate $rvcf_final $sample_uniqueID $chrinfo";
-				SAVE("cmd_rev2sv.sh", $cmd);
+				my $cmd = "$hbinpath->{bin_rev2sv} $dbfasta $qfasta $rfile_final $cpu $subdir $rvcf_candidate $rvcf_final $sample_uniqueID $chrinfo";
+				Personal_asm2sv::SAVE("cmd_rev2sv.sh", $cmd);
 				print "! cmd=[bash rev2sv.sh]\n";
 				if(system("bash cmd_rev2sv.sh") != 0){
 					print "! failed.\n";
@@ -619,60 +761,29 @@ elsif($ARGV[0] eq 'run'){
 			my $subdir = "qgff2partner";
 			my $rfile_gpartner = "rev_gene_partner_asm2sv_".$qpref.".tsv";
 			my $rfile_gpartner_IDalias = "rev_gene_partner_asm2sv_".$qpref."_aliasID.tsv";
-			my $cmd = "$bin_qgff2partner $hbinpath->{gffread} $script_path $dbfasta $dbgff $qfasta $qgff $rfile_final $rgff_final $cpu $subdir $rfile_gpartner $rfile_gpartner_IDalias $strict_chr_identical $chrinfo $gid_alias";
-			SAVE("cmd_qgff2partner.sh", $cmd);
+			my $cmd = "$hbinpath->{bin_qgff2partner} $hbinpath->{gffread} $script_path $dbfasta $dbgff $qfasta $qgff $rfile_final $rgff_final $cpu $subdir $rfile_gpartner $rfile_gpartner_IDalias $strict_chr_identical $chrinfo $gid_alias";
+			Personal_asm2sv::SAVE("cmd_qgff2partner.sh", $cmd);
 			print "! cmd=[bash cmd_qgff2partner.sh]\n";
 			if(system("bash cmd_qgff2partner.sh") != 0){
 				print "! failed.\n";
 			}
 		}
+		else{
+			print "! skip gene partnership analysis...\n";
+		}
 	}
 	
-	SweepFiles($dbfasta);
-	SweepFiles($dbgff);
-	SweepFiles($genelist);
-	SweepFiles($qfasta);
-	SweepFiles($qgff);
-	SweepFiles($qpsl);
-	SweepFiles($chrinfo);
-	SweepFiles($gid_alias);
-	SweepFiles($prev_tsv);
+	Personal_asm2sv::SweepFiles($dbfasta);
+	Personal_asm2sv::SweepFiles($dbgff);
+	Personal_asm2sv::SweepFiles($genelist);
+	Personal_asm2sv::SweepFiles($qfasta);
+	Personal_asm2sv::SweepFiles($qgff);
+	Personal_asm2sv::SweepFiles($qpsl);
+	Personal_asm2sv::SweepFiles($chrinfo);
+	Personal_asm2sv::SweepFiles($gid_alias);
+	Personal_asm2sv::SweepFiles($prev_tsv);
 }
-elsif($ARGV[0] eq 'check'){
-	#---------------------------------------------------------//
-	my @APP;
-	push(@APP, "samtools");
-	push(@APP, "gffread");
-	push(@APP, "gth");
-	push(@APP, "blat");
-	push(@APP, "blat2hints");
-	push(@APP, "matcher");
-	push(@APP, "lastdb");
-	push(@APP, "lastal");
-	push(@APP, "makeblastdb");
-	push(@APP, "blastn");
-	push(@APP, "blastp");
-	push(@APP, "maf-convert");
-	push(@APP, "miniprot");
-	push(@APP, "minimap2");
-	push(@APP, "sniffles");
-	
-	print "\n";
-	my $hbin = {};
-	foreach my $app (@APP){
-		$hbin->{$app}[0] = $app;
-	}
-	my $hpath = {};
-	my $hbinpath = Search_app2($hbin, \@APP, $hpath, $script_path, "");
-	if($hbinpath->{err}){
-		print "! some missing program(s)..., please confirm program is in PATH.\n";
-		goto END;
-	}
-	if($ARGV[0] eq 'check'){
-		print "\n! Found all (looks good).\n";
-		goto END;
-	}
-}
+#>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 elsif($ARGV[0] eq 'makecmd'){
 	#---------------------------------------------------------//
 	my $datalist;
@@ -687,9 +798,10 @@ elsif($ARGV[0] eq 'makecmd'){
 	my $do_rev2sv;
 	my $chrinfo;
 	my $gid_alias;
+	my $mgsv_gff;
 	my $help;
 
-	GetOptions('--list=s' => \$datalist, '--neighbor=i' => \$neighbor_tlen, '--thread=i' => \$cpu, '--xthread=i' => \$cpu_orf, '--chrinfo=s' => \$chrinfo, '--IDalias=s' => \$gid_alias, '--plot=s' => \$outplot, '--1' => \$cluster, '--7' => \$redo_orfsearch, '--9' => \$stop_after_psl, '--vcf' => \$do_rev2sv, '--wo_orfsearch' => \$skip_orfsearch, '--help' => \$help);
+	GetOptions('--list=s' => \$datalist, '--neighbor=i' => \$neighbor_tlen, '--mgsv=s' => \$mgsv_gff, '--thread=i' => \$cpu, '--xthread=i' => \$cpu_orf, '--chrinfo=s' => \$chrinfo, '--IDalias=s' => \$gid_alias, '--plot=s' => \$outplot, '--1' => \$cluster, '--7' => \$redo_orfsearch, '--9' => \$stop_after_psl, '--vcf' => \$do_rev2sv, '--wo_orfsearch' => \$skip_orfsearch, '--help' => \$help);
 
 	print "\n";
 	if(! $datalist || ! -e $datalist){
@@ -707,6 +819,13 @@ elsif($ARGV[0] eq 'makecmd'){
 	}
 	if(! $gid_alias || ! -e $gid_alias){
 		$gid_alias = "null";
+	}
+	if(! defined $mgsv_gff){
+		$mgsv_gff = "null";
+	}
+	elsif(! -e $mgsv_gff){
+		print "! missing speficied file [$mgsv_gff]\n";
+		$status = "missing";
 	}
 	if($status eq 'missing'){
 		Help(3, $ARGV[0]);
@@ -752,7 +871,7 @@ elsif($ARGV[0] eq 'makecmd'){
 		$cpu_orf = 1;
 	}
 	
-	my ($AoData, $err_list) = Read_datalist($datalist, $ARGV[0]);
+	my ($AoData, $err_list) = Personal_asm2sv::Read_datalist($datalist, $ARGV[0]);
 	if($err_list){
 		print "\n! format error of the input list...\n";
 		goto END;
@@ -796,6 +915,9 @@ elsif($ARGV[0] eq 'makecmd'){
 		if($gid_alias ne 'null'){
 			$cmds .= " --IDalias $gid_alias";
 		}
+		if($mgsv_gff ne 'null'){
+			$cmds .= " -m $mgsv_gff";
+		}
 		if($redo_orfsearch){
 			$cmds .= " --7";
 		}
@@ -809,9 +931,389 @@ elsif($ARGV[0] eq 'makecmd'){
 	}
 	my $cmdfile = "cmd_asm2sv_".$datalist;
 	$cmdfile =~ s/\.csv/\.sh/;
-	SAVE($cmdfile, $cmds);
+	Personal_asm2sv::SAVE($cmdfile, $cmds);
 	print "! output commands [$cmdfile]\n";
 }
+#>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+elsif($ARGV[0] eq 'unifya2vcf'){
+	#---------------------------------------------------------//
+	my $datalist;
+	my $basevcf;
+	my $cpu;
+	my $dir;
+	my $help;
+
+	GetOptions('--list=s' => \$datalist, '--base=s' => \$basevcf, '--thread=i' => \$cpu, '--help' => \$help);
+
+	my $missing_file = 0;
+	$missing_file += Personal_settings::CheckFile($datalist, "\n! missing data list\n");
+	
+	if($basevcf && ! -e $basevcf){
+		print "! --base specified but missing [$basevcf]...\n";
+		$missing_file++;
+	}
+	
+	if($missing_file > 0){
+		Help(9, $ARGV[0]);
+		goto END;
+	}
+	
+	unless($cpu){
+		$cpu = 16;
+	}
+	elsif($cpu =~ /\D/){
+		$cpu = 16;
+	}
+	elsif($cpu < 0){
+		$cpu = 16;
+	}
+	elsif($cpu > 128){
+		$cpu = 128;
+	}
+	
+	print "\n! checking PATH of required programs...\n";
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "matcher", $wpath, $host, $HOME, $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "bgzip", $wpath, $host, $HOME, $user, $token_global);
+	
+	if($hbinpath->{err}){
+		print "! abort script due to missing program(s) or version inconsistency...\n";
+		goto END;
+	}
+	
+	print "\n! All programs found (looks good)\n";
+	
+	my ($VF, $VF_str, $err_list, $reffasta) = Personal_asm2sv::Read_datalist_forvcf($datalist, "null", "check");
+	if($err_list > 0){
+		print "! missing gene-SV VCF from Asm2sv, please check each result...\n";
+		goto END;
+	}
+	if(! -e $reffasta){
+		print "! missing reference fasta...\n";
+		goto END;
+	}
+	
+	unless($dir){
+		$dir = "unified_a2svVCF_".$datalist;
+		$dir =~ s/\.tsv//;
+		$dir =~ s/\.txt//;
+		$dir =~ s/\.csv//;
+	}
+	
+	print "\n";
+	my $cmd = "$hbinpath->{bin_unifya2vcf} -l $datalist -o $dir -t $cpu -m $hbinpath->{matcher} -b $hbinpath->{bgzip}";
+	if($basevcf && -e $basevcf){
+		$cmd .= " -v $basevcf";
+	}
+	my $err = Personal_settings::PrintExec($cmd);
+	if($err > 0){
+		print "! failed.\n";
+	}
+}
+#>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+elsif($ARGV[0] eq 'inspect-SV'){
+	#---------------------------------------------------------//
+	my $datalist;
+	my $cpu;
+	my $chrinfo;
+	my $mgsv_list;
+	my $flspan;
+	my $nstep;
+	my $th_ratiosv;
+	my $th_intrasep;
+	my $th_sep0;
+	my $th_addsv;
+	my $th_subsepr;
+	my $dir;
+	my $help;
+
+	GetOptions('--list=s' => \$datalist, '--query=s' => \$mgsv_list, '--output=s' => \$dir, '--thread=i' => \$cpu, '--chrinfo=s' => \$chrinfo, '--r=s' => \$th_ratiosv, '--k=i' => \$th_intrasep, '--x=i' => \$th_addsv, '--v=i' => \$th_sep0, '--z=s' => \$th_subsepr, '--help' => \$help);
+
+	my $missing_file = 0;
+	$missing_file += Personal_settings::CheckFile($datalist, "\n! missing data list\n");
+	$missing_file += Personal_settings::CheckFile($mgsv_list, "\n! missing list of large SV\n");
+	$missing_file += Personal_settings::CheckFile($chrinfo, "\n! missing chrinfo\n");
+	
+	if(! $th_ratiosv || $th_ratiosv !~ /\d/){
+		$th_ratiosv = 1.1;
+	}
+	elsif($th_ratiosv < 1.1){
+		$th_ratiosv = 1.1;
+	}
+	elsif($th_ratiosv > 5){
+		$th_ratiosv = 5;
+	}
+	
+	if(! $th_intrasep || $th_intrasep =~ /\D/ || $th_intrasep !~ /\d/){
+		$th_intrasep = 2000;
+	}
+	elsif($th_intrasep < 10){
+		$th_intrasep = 10;
+	}
+	elsif($th_intrasep > 100000){
+		$th_intrasep = 100000;
+	}
+	
+	if(! $th_sep0 || $th_sep0 =~ /\D/ || $th_sep0 !~ /\d/){
+		$th_sep0 = 2000;
+	}
+	elsif($th_sep0 < 1000){
+		$th_sep0 = 1000;
+	}
+	elsif($th_sep0 > 10000){
+		$th_sep0 = 10000;
+	}
+	
+	if(! $th_addsv || $th_addsv =~ /\D/ || $th_addsv !~ /\d/){
+		$th_addsv = 10000;
+	}
+	elsif($th_addsv < 1000){
+		$th_addsv = 1000;
+	}
+	elsif($th_addsv > 100000){
+		$th_addsv = 100000;
+	}
+	
+	if(! $th_subsepr || $th_subsepr !~ /\d/){
+		$th_subsepr = 0.1;
+	}
+	elsif($th_subsepr < 0.001){
+		$th_subsepr = 0.001;
+	}
+	elsif($th_subsepr > 0.9){
+		$th_subsepr = 0.9;
+	}
+	
+	if($missing_file > 0){
+		Help(10, $ARGV[0]);
+		goto END;
+	}
+	
+	unless($flspan){
+		$flspan = 5 * 1000;		# searching for $flspan bp flanking region conserved between all query genomes (1)
+	}
+	elsif($flspan =~ /\D/){
+		$flspan = 5 * 1000;
+	}
+	elsif($flspan < 2000){
+		$flspan = 2 * 1000;
+	}
+	elsif($flspan > 100 * 1000){
+		$flspan = 100 * 1000;
+	}
+	my $flsrange = 300 * 1000;		# To search for (1), pipeline will first analyze alignment hit in this range
+	
+	if(! $nstep || $nstep !~ /\d/ || $nstep =~ /\D/){
+		$nstep = 100;
+	}
+	
+	unless($cpu){
+		$cpu = 16;
+	}
+	elsif($cpu =~ /\D/){
+		$cpu = 16;
+	}
+	elsif($cpu < 0){
+		$cpu = 16;
+	}
+	elsif($cpu > 128){
+		$cpu = 128;
+	}
+	
+	my $log;
+	$log .= "! genome list                         : [$datalist]\n";
+	$log .= "! target SV list                      : [$mgsv_list]\n";
+	$log .= "! output dir                          : [$dir]\n";
+	if($chrinfo ne 'null'){
+		$log .= "! chr alias info                      : [$chrinfo]\n";
+	}
+	$log .= "! threshold to revise svpos0/1        : [$th_sep0] bp (initial step)\n";
+	$log .= "! threshold to divide large SV entry  : [$th_addsv] bp (initial step)\n";
+	$log .= "! ratio threshold for SV pick up      : [$th_ratiosv] (1st screen)\n";
+	$log .= "! threshold for SV pick up            : [$th_intrasep] bp (1st screen)\n";
+	$log .= "! ratio threshold to merge similar SV : [$th_subsepr] (merge step)\n";
+	$log .= "! conserved flanking seq length       : [$flspan] bp (1)\n";
+	$log .= "! seq range to search (1)             : [$flsrange] bp\n";
+	$log .= "! sliding window to search (1)        : [$nstep] bp\n";
+	
+	print "\n$log";
+	
+	print "\n! checking PATH of required programs...\n";
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "matcher", $wpath, $host, $HOME, $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "minimap2", $wpath, $host, $HOME, $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "bgzip", $wpath, $host, $HOME, $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "tabix", $wpath, $host, $HOME, $user, $token_global);
+	$hbinpath = Personal_settings::Search_singularity_app($hbinpath, $hbinpath->{container_sif}, "clustalw", $wpath, $host, $HOME, $user, $token_global);
+	
+	if($hbinpath->{err}){
+		print "! abort script due to missing program(s) or version inconsistency...\n";
+		goto END;
+	}
+	
+	print "\n! All programs found (looks good)\n";
+	
+	my ($AoData, $err_list) = Personal_asm2sv::Read_datalist($datalist, $ARGV[0]);
+	if($err_list){
+		print "\n! format error of the input list...\n";
+		goto END;
+	}
+	my $num_genome = @{$AoData};
+	my $each_cpu = int($cpu / $num_genome) + 1;
+	if($cpu % $num_genome == 0){
+		$each_cpu = int($cpu / $num_genome);
+	}
+	
+	unless($dir){
+		$dir = "inspectSV_".$datalist."_".$mgsv_list;
+		$dir =~ s/\.csv//g;
+		$dir =~ s/\.tsv//g;
+		$dir =~ s/\.txt//g;
+	}
+	unless(-e $dir){
+		system("mkdir $dir");
+	}
+	chdir $dir;
+	
+	my $logd = "log";
+	unless(-d $logd){
+		system("mkdir $logd");
+	}
+	
+	$datalist = Personal_asm2sv::CpFile($datalist);
+	$mgsv_list = Personal_asm2sv::CpFile($mgsv_list);
+	$chrinfo = Personal_asm2sv::CpFile($chrinfo);
+	
+	print "\n";
+	my $dbfasta0 = $AoData->[0]{dbfasta};
+	my $dbprefix = Personal_settings::Prefix($AoData->[0]{dbfasta});
+	if(! -e $dbfasta0){
+		$dbfasta0 = "../$AoData->[0]{dbfasta}";
+	}
+	if(! -e $dbfasta0){
+		print "! error : unable to find base fasta [$AoData->[0]{dbfasta}]...\n";
+		goto END;
+	}
+	my $hdbseq = Personal_settings::Read_fasta_as_hash($dbfasta0);
+#	my $pseudo_dbgff = Personal_asm2sv::Prep_pseudoGFF4SV($mgsv_list, $hdbseq);
+	
+	print "\n! primary search for candidate region with [$cpu] threads...\n";
+	my $thrs0 = [];
+	my $cmds = "";
+	my $jerr = 0;
+	my $iq = 0;
+	my @Logf0;
+	foreach my $hfile (@{$AoData}){
+		my $each_dbprefix = Personal_settings::Prefix($hfile->{dbfasta});
+		my $qprefix = Personal_settings::Prefix($hfile->{qfasta});
+		my $lsvprefix = Personal_settings::Prefix($mgsv_list);
+#		my $each_rdir = "_".$dbprefix."_".$qprefix."_".$lsvprefix;
+		
+		if($each_dbprefix ne $dbprefix || $qprefix eq $dbprefix){
+			next;
+		}
+		if(! $hfile->{qpsl} || $hfile->{qpsl} eq 'null'){
+			print " - missing psl for [$dbprefix] x [$qprefix]\n";
+			next;
+		}
+		elsif(! -e $hfile->{qpsl}){
+			if(! -e "../$hfile->{qpsl}"){
+				print " - missing psl [$hfile->{qpsl}]\n";
+				next;
+			}
+		}
+		$hfile->{dbfasta} = Personal_settings::LnFile($hfile->{dbfasta});
+		$hfile->{qfasta} = Personal_settings::LnFile($hfile->{qfasta});
+		$hfile->{qpsl} = Personal_settings::LnFile($hfile->{qpsl});
+		
+		my $logf = $logd."/prisearch_".$qprefix.".txt";
+		push(@Logf0, $logf);
+		my $each_cmd = "$hbinpath->{bin_prisearchSV} -d $hfile->{dbfasta} -l $mgsv_list -q $hfile->{qfasta} -a $hfile->{qpsl} -c $chrinfo -s $flspan -r $flsrange -t $each_cpu -u >> $logf 2>&1";
+		$cmds .= $each_cmd."\n";
+		my $thr = threads->new(\&Personal_settings::BatchExec, $each_cmd, " thread [$iq] | start [$qprefix]...\n");
+		push(@{$thrs0}, $thr);
+		$iq++;
+	}
+	if(! $cmds){
+		print "! no prisearch jobs, abort script...\n";
+		goto END;
+	}
+	else{
+		foreach my $thr (@{$thrs0}){
+			$jerr += $thr->join();
+		}
+		Personal_settings::SAVE("$logd/cmd_prisearch.sh", $cmds, "noverb");
+	}
+	if($jerr > 0){
+		goto END;
+	}
+	print "! primary search done.\n";
+	
+	my $hseqinfo = {};
+	if($chrinfo && $chrinfo ne 'null' && -e $chrinfo){
+		$hseqinfo = Personal_asm2sv::Read_seqinfo($chrinfo);
+	}
+	my $AoSV = Personal_asm2sv::Read_userSVlist($mgsv_list, $hseqinfo, $hdbseq, $dbprefix, $flsrange);
+	my $numq = @{$AoSV};
+	
+	print "\n! searching for alignment position...\n";
+	Personal_settings::Rm("hitposinfo.tsv");
+	$hbinpath->{minimap2} =~ s/\s/,/g;
+	$hbinpath->{clustalw} =~ s/\s/,/g;
+	my @RVCF;
+	$cmds = "";
+	my $d = int($numq / $cpu) + 1;
+	if($numq % $cpu == 0){
+		$d = int($numq / $cpu);
+	}
+	for(my $i = 0; $i < $numq; $i++){
+		my $p0 = $i * $cpu;
+		my $p1 = ($i + 1) * $cpu;
+		
+		my $thrs = [];
+		for(my $j = $p0; $j < $p1; $j++){
+			if($AoSV->[$j]){
+				my $logf = $logd."/defineSV_".$AoSV->[$j][6].".txt";
+				my $each_rf = "_merged_".$AoSV->[$j][6]."_a*.vcf";
+				my @ERF = glob($each_rf);
+				
+				my $each_cmd = "$hbinpath->{bin_defineSVregion} -a $hbinpath->{minimap2} -m $hbinpath->{matcher} -w $hbinpath->{clustalw} -l $datalist -i $AoSV->[$j][5] -p $AoSV->[$j][6] -s $flspan -n $nstep -r $th_ratiosv -k $th_intrasep -x $th_addsv -v $th_sep0 -z $th_subsepr >> $logf 2>&1";
+				push(@RVCF, $each_rf);
+				
+				if(@ERF){
+					print "! thread [$j] | [$each_rf] already present, skip...\n";
+				}
+				else{
+					my $thr = threads->new(\&Personal_settings::BatchExec, $each_cmd, " thread [$j] | start [$AoSV->[$j][6]]...\n");
+					push(@{$thrs}, $thr);
+				}
+				$cmds .= $each_cmd."\n";
+				Personal_settings::SAVE("$logd/cmd_defineSV_$j.sh", $each_cmd, "noverb");
+			}
+		}
+		if(@{$thrs}){
+			foreach my $thr (@{$thrs}){
+				$thr->join();
+			}
+		}
+	}
+	
+	my $rfile_final = "merged_".$numq."-SV_".$num_genome."-genomes.vcf";
+	my $rfile_gz = $rfile_final.".gz";
+	Personal_settings::Rm($rfile_final);
+	Personal_settings::Rm($rfile_gz);
+	
+	my $combine_vcf = Personal_asm2sv::CombineVCF4inspectSV(\@RVCF);
+	Personal_settings::SAVE($rfile_final, $combine_vcf);
+	
+	$hbinpath->{bgzip} =~ s/,/ /g;
+	$hbinpath->{tabix} =~ s/,/ /g;
+	my $cmd_gz = "$hbinpath->{bgzip} -c $rfile_final > $rfile_gz 2> /dev/null\n";
+	$cmd_gz .= "$hbinpath->{tabix} $rfile_gz 2> /dev/null\n";
+	my $errf = Personal_settings::PrintExec_mlines($cmd_gz);
+	if($errf > 0){
+		print "! failed.\n";
+	}
+}
+#>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 elsif($ARGV[0] eq 'findgene'){
 	#---------------------------------------------------------//
 	my $datalist;
@@ -819,7 +1321,7 @@ elsif($ARGV[0] eq 'findgene'){
 	my $cpu;
 	my $help;
 
-	GetOptions('--list=s' => \$datalist, '--query=s' => \$qid, '--cpu=i' => \$cpu, '--help' => \$help);
+	GetOptions('--list=s' => \$datalist, '--query=s' => \$qid, '--thread=i' => \$cpu, '--help' => \$help);
 
 	print "\n";
 	if(! $datalist || ! -e $datalist){
@@ -848,7 +1350,7 @@ elsif($ARGV[0] eq 'findgene'){
 		$cpu = 64;
 	}
 	
-	my ($AoData, $err_list) = Read_datalist($datalist, $ARGV[0]);
+	my ($AoData, $err_list) = Personal_asm2sv::Read_datalist($datalist, $ARGV[0]);
 	if($err_list){
 		print "\n! format error of the input list...\n";
 		goto END;
@@ -879,7 +1381,7 @@ elsif($ARGV[0] eq 'findgene'){
 					$sample_prefix = $hfile->{sample_prefix};
 				}
 				
-				my $thr = threads->new(\&FindgeneID, $qid, $hfile->{dbfasta}, $hfile->{dbgff}, $hfile->{genelist}, $hfile->{qfasta}, $hfile->{outdir}, $sample_prefix, $j);
+				my $thr = threads->new(\&Personal_asm2sv::FindgeneID, $qid, $hfile->{dbfasta}, $hfile->{dbgff}, $hfile->{genelist}, $hfile->{qfasta}, $hfile->{outdir}, $sample_prefix, $j);
 				push(@{$thrs}, $thr);
 			}
 		}
@@ -905,9 +1407,9 @@ elsif($ARGV[0] eq 'findgene'){
 		print "! no sequence found for [$qid]...\n";
 	}
 	else{
-		my $hit_fasta_BDBH = Sortbylength_tsv($hit_data_BDBH);
-		my $hit_fasta_BDH = Sortbylength_tsv($hit_data_BDH);
-		my $hit_fasta_all = Sortbylength_tsv($hit_data_all);
+		my $hit_fasta_BDBH = Personal_asm2sv::Sortbylength_tsv($hit_data_BDBH);
+		my $hit_fasta_BDH = Personal_asm2sv::Sortbylength_tsv($hit_data_BDH);
+		my $hit_fasta_all = Personal_asm2sv::Sortbylength_tsv($hit_data_all);
 		
 		print "\n! [$cnt_all] sequences found\n";
 		print "! [$cnt_BDH] bidirectional hit (BDH)\n";
@@ -915,11 +1417,12 @@ elsif($ARGV[0] eq 'findgene'){
 		my $rfile1 = "asm2sv_".$qid."_BDBH.fasta";
 		my $rfile2 = "asm2sv_".$qid."_BDH.fasta";
 		my $rfile3 = "asm2sv_".$qid."_all.fasta";
-		SAVE($rfile1, $hit_fasta_BDBH, "v");
-		SAVE($rfile2, $hit_fasta_BDH, "v");
-		SAVE($rfile3, $hit_fasta_all, "v");
+		Personal_asm2sv::SAVE($rfile1, $hit_fasta_BDBH, "v");
+		Personal_asm2sv::SAVE($rfile2, $hit_fasta_BDH, "v");
+		Personal_asm2sv::SAVE($rfile3, $hit_fasta_all, "v");
 	}
 }
+#>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 elsif($ARGV[0] eq 'updateref'){
 	#---------------------------------------------------------//
 	my $datalist;
@@ -986,13 +1489,13 @@ elsif($ARGV[0] eq 'updateref'){
 		$cpu_orf = 1;
 	}
 	
-	my ($AoData, $err_list, $prev_reffasta, $prev_refgff) = Read_datalist($datalist, $ARGV[0]);
+	my ($AoData, $err_list, $prev_reffasta, $prev_refgff) = Personal_asm2sv::Read_datalist($datalist, $ARGV[0]);
 	if($err_list){
 		print "\n! format error of the input list...\n";
 		goto END;
 	}
 	
-	my $hrn = Read_aliaslist($chrID_alias);
+	my $hrn = Personal_asm2sv::Read_aliaslist($chrID_alias);
 	if($hrn->{err}){
 		goto END;
 	}
@@ -1013,8 +1516,8 @@ elsif($ARGV[0] eq 'updateref'){
 	
 	unless($skip_1stcheck){
 		print "\n! checking seq ID alias...\n";
-		my $hcheck0f = Check_IDalias_fasta($prev_reffasta, $hrn->{f}, "previous");
-		my $hcheck1f = Check_IDalias_fasta($new_fasta, $hrn->{r}, "new");
+		my $hcheck0f = Personal_asm2sv::Check_IDalias_fasta($prev_reffasta, $hrn->{f}, "previous");
+		my $hcheck1f = Personal_asm2sv::Check_IDalias_fasta($new_fasta, $hrn->{r}, "new");
 		
 		if(! $hcheck0f->{err} && ! $hcheck1f->{err}){
 			print "! all ID OK\n";
@@ -1034,14 +1537,14 @@ elsif($ARGV[0] eq 'updateref'){
 	if($dir_backup ne 'null'){
 		$dir_aliasinfo = $dir_backup;
 	}
-	my $prefix0 = Prefix_Gff($prev_refgff);
-	my $prefix1 = Prefix_Gff($new_gff);
+	my $prefix0 = Personal_asm2sv::Prefix_Gff($prev_refgff);
+	my $prefix1 = Personal_asm2sv::Prefix_Gff($new_gff);
 	my $aliasinfo0 = "./$dir_aliasinfo/diffIDpos_".$prefix0."_absentFrom-".$prefix1.".gff3";
 	my $aliasinfo1 = "./$dir_aliasinfo/diffIDpos_".$prefix1."_absentFrom-".$prefix0.".gff3";
 	my $aliasinfoi = "./$dir_aliasinfo/diffIDpos_summary_".$prefix1."_vs_".$prefix0.".csv";
 	
 	if(! -e $aliasinfoi){
-		my $cmd0 = "$bin_gffdiffpos $prev_refgff $new_gff $chrID_alias $aliasinfo0 $aliasinfo1 $aliasinfoi";
+		my $cmd0 = "$hbinpath->{bin_gffdiffpos} $prev_refgff $new_gff $chrID_alias $aliasinfo0 $aliasinfo1 $aliasinfoi";
 		if(system($cmd0) != 0){
 			print "! failed.\n";
 			goto END;
@@ -1054,7 +1557,7 @@ elsif($ARGV[0] eq 'updateref'){
 	print "\n! checking header of previous results...\n";
 	my $hsvheader = {};
 	foreach my $hfile (@{$AoData}){
-		$hsvheader = ChecksvHeader($hfile->{svresult}, $hsvheader);
+		$hsvheader = Personal_asm2sv::ChecksvHeader($hfile->{svresult}, $hsvheader);
 	}
 	
 	my $hnrtlen = $hsvheader->{neighbor_tlen};
@@ -1100,7 +1603,7 @@ elsif($ARGV[0] eq 'updateref'){
 	
 	if(! -e $rev_gene_list){
 		print "\n! preparing gene list of new Gff...\n";
-		my $cmd2 = "$bin_gfftolist $new_gff $rev_gene_list";
+		my $cmd2 = "$hbinpath->{bin_gfftolist} $new_gff $rev_gene_list";
 		if(system($cmd2) != 0){
 			print "! failed.\n";
 			goto END;
@@ -1111,14 +1614,14 @@ elsif($ARGV[0] eq 'updateref'){
 	my $updated_sample_list = "dbfasta,dbgff,genelist,qfasta,qpsl,outdir\n";
 	my $cmds = "";
 	my $num_target = 0;
-	my $prefix0f = Prefix_fasta($prev_reffasta);
-	my $prefix1f = Prefix_fasta($new_fasta);
+	my $prefix0f = Personal_asm2sv::Prefix_fasta($prev_reffasta);
+	my $prefix1f = Personal_asm2sv::Prefix_fasta($new_fasta);
 	my $notice_log = "";
 	
 	foreach my $hfile (@{$AoData}){
 		print "#----------------------------------------------------------------\n";
 		print "! [$num_target] | [$hfile->{outdir}]\n";
-		my $cmd1 = "$bin_updateref $chrID_alias $aliasinfoi $hfile->{outdir} $hfile->{dbfasta} $hfile->{dbgff} $new_fasta $new_gff";
+		my $cmd1 = "$hbinpath->{bin_updateref} $chrID_alias $aliasinfoi $hfile->{outdir} $hfile->{dbfasta} $hfile->{dbgff} $new_fasta $new_gff";
 #		print "$cmd1\n";
 		if(system($cmd1) != 0){
 			print "! failed.\n";
@@ -1129,13 +1632,13 @@ elsif($ARGV[0] eq 'updateref'){
 			$hfile->{qpsl} = "null";
 		}
 		else{
-			my $rh = Revise_Psl($hfile->{qpsl}, $hrn->{f}, $prefix0f, $prefix1f, $hfile->{qpref});
+			my $rh = Personal_asm2sv::Revise_Psl($hfile->{qpsl}, $hrn->{f}, $prefix0f, $prefix1f, $hfile->{qpref});
 			if($rh->{err}){
 				print "! failed\n";
 				goto END;
 			}
 			
-			SAVE($rh->{updated_psl}, $rh->{lines});
+			Personal_asm2sv::SAVE($rh->{updated_psl}, $rh->{lines});
 			$hfile->{qpsl} = $rh->{updated_psl};
 			
 			if($prefix0f eq $hfile->{qpref} && $hfile->{outdir} =~ /$hfile->{qpref}/){
@@ -1157,7 +1660,7 @@ elsif($ARGV[0] eq 'updateref'){
 	
 	my $rev_list = $datalist;
 	$rev_list =~ s/\.csv/_updated.csv/;
-	SAVE($rev_list, $updated_sample_list);
+	Personal_asm2sv::SAVE($rev_list, $updated_sample_list);
 	print "! updated sample list [$rev_list]\n";
 	
 	print "\n! preparing script for Asm2sv...\n";
@@ -1188,13 +1691,14 @@ elsif($ARGV[0] eq 'updateref'){
 	
 	my $cmdfile = "cmd_update_asm2sv_".$datalist;
 	$cmdfile =~ s/\.csv/\.sh/;
-	SAVE($cmdfile, $cmds);
+	Personal_asm2sv::SAVE($cmdfile, $cmds);
 	print "! output commands [$cmdfile]\n";
 	
 	if($notice_log){
 		print "\n[notice]\n$notice_log";
 	}
 }
+#>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 elsif($ARGV[0] eq 'unite'){
 	#---------------------------------------------------------//
 	my $datalist;
@@ -1248,7 +1752,7 @@ elsif($ARGV[0] eq 'unite'){
 		}
 	}
 	
-	my ($AoData, $err_list) = Read_datalist($datalist, $ARGV[0], $gid_alias);
+	my ($AoData, $err_list) = Personal_asm2sv::Read_datalist($datalist, $ARGV[0], $gid_alias);
 	if($err_list){
 		print "\n! format error of the input list...\n";
 		goto END;
@@ -1278,7 +1782,7 @@ elsif($ARGV[0] eq 'unite'){
 	print "! threashold for less conserved gene or element [$svscore_pcnt_th] \%\n";
 	
 	if(@SVs){
-		my $cmd = "$bin_unitesummary ".join(",", @SVs)." $reffasta $refgff $datalist $chrinfo ".join(",", @Qorf)." $zip $interpro_result $gid_alias $svscore_pcnt_th";
+		my $cmd = "$hbinpath->{bin_unitesummary} ".join(",", @SVs)." $reffasta $refgff $datalist $chrinfo ".join(",", @Qorf)." $zip $interpro_result $gid_alias $svscore_pcnt_th";
 #		print "\n! cmd=[$cmd]\n";
 		print "\nPress ENTER to proceed: ";
 		my $enter = <STDIN>;
@@ -1291,6 +1795,7 @@ elsif($ARGV[0] eq 'unite'){
 		print "! no SV result found...\n";
 	}
 }
+#>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 elsif($ARGV[0] eq 'plot'){
 	#---------------------------------------------------------//
 	my $dir;
@@ -1304,30 +1809,28 @@ elsif($ARGV[0] eq 'plot'){
 	my $mthread_policy;
 	my $cpu;
 	my $help;
-	my $test;
 
-	GetOptions('--refseq=s' => \$dbfasta, '--gff=s' => \$dbgff, '--qlist=s' => \$falist, '--idlist=s' => \$qgene_list, '--output_dir=s' => \$dir, '--pthread=s' => \$mthread_policy, '--neighbor=i' => \$neighbor_tlen, '--flen=s' => \$flanking_alen, '--cpu=i' => \$cpu, '--test' => \$test, '--help' => \$help);
+	GetOptions('--refseq=s' => \$dbfasta, '--gff=s' => \$dbgff, '--qlist=s' => \$falist, '--idlist=s' => \$qgene_list, '--output_dir=s' => \$dir, '--pthread=s' => \$mthread_policy, '--neighbor=i' => \$neighbor_tlen, '--flen=s' => \$flanking_alen, '--thread=i' => \$cpu, '--help' => \$help);
 
-	print "\n";
 	if(! $dbfasta || ! -e $dbfasta){
-		print "! missing db fasta input\n";
+		print "\n! missing db fasta input\n";
 		$status = "missing";
 	}
 	if(! $dbgff || ! -e $dbgff){
-		print "! missing db gff input\n";
+		print "\n! missing db gff input\n";
 		$status = "missing";
 	}
 	if(! $falist || ! -e $falist){
-		print "! missing fasta list\n";
+		print "\n! missing fasta list\n";
 		$status = "missing";
 	}
 	if(! $qgene_list || ! -e $qgene_list){
-		print "! missing gene ID list\n";
+		print "\n! missing gene ID list\n";
 		$status = "missing";
 	}
 	unless($flanking_alen){
 		$flanking_alen = "100000,50000,20000,5000";
-		print "! --flen will be [$flanking_alen]\n";
+		print "\n! --flen will be [$flanking_alen]\n";
 #		print "! missing flanking seq length, --flen\n";
 #		$status = "missing";
 	}
@@ -1357,9 +1860,6 @@ elsif($ARGV[0] eq 'plot'){
 	}
 	elsif($cpu > 128){
 		$cpu = 128;
-	}
-	unless($test){
-		$test = 0;
 	}
 	
 	unless($mthread_policy){
@@ -1424,7 +1924,7 @@ elsif($ARGV[0] eq 'plot'){
 		$hbin->{$app}[0] = $app;
 	}
 	my $hpath = {};
-	my $hbinpath = Search_app2($hbin, \@APP, $hpath, $script_path, "");
+	my $hbinpath = Personal_asm2sv::Search_app2($hbin, \@APP, $hpath, $script_path, "");
 	if($hbinpath->{err}){
 		print "! abort script due to missing program(s)..., please confirm program is in PATH.\n";
 		goto END;
@@ -1452,17 +1952,17 @@ elsif($ARGV[0] eq 'plot'){
 	}
 	chdir $dir;
 	
-	$dbfasta = CpFile($dbfasta);
-	$dbgff = CpFile($dbgff);
-	$falist = CpFile($falist);
-	$qgene_list = CpFile($qgene_list);
+	$dbfasta = Personal_asm2sv::CpFile($dbfasta);
+	$dbgff = Personal_asm2sv::CpFile($dbgff);
+	$falist = Personal_asm2sv::CpFile($falist);
+	$qgene_list = Personal_asm2sv::CpFile($qgene_list);
 	
-	my $hqgene = Read_qgenelist($qgene_list, $dbgff);
+	my $hqgene = Personal_asm2sv::Read_qgenelist($qgene_list, $dbgff);
 	my @GID = keys(%{$hqgene});
 	@GID = sort {$a cmp $b} @GID;
 	my $num_qgene = @GID;
 	
-	my ($hqfasta, $fstatus) = Open_falist($falist, $wpath);
+	my ($hqfasta, $fstatus) = Personal_asm2sv::Open_falist($falist, $wpath);
 	if($fstatus eq 'missing'){
 		goto END;
 	}
@@ -1490,7 +1990,7 @@ elsif($ARGV[0] eq 'plot'){
 					next;
 				}
 				my $tmplist = "_query_$qgene.csv";
-				SAVE($tmplist, $hqgene->{$qgene});
+				Personal_asm2sv::SAVE($tmplist, $hqgene->{$qgene});
 				
 				my $d = int($num_qfasta / $cpu) + 1;
 				
@@ -1532,16 +2032,16 @@ elsif($ARGV[0] eq 'plot'){
 						
 						my $shfile = "./cmdlog/cmd_$qgene"."_$qfasta.sh";
 						my $logfile = "./cmdlog/log_$qgene"."_$qfasta.txt";
-						my $cmd = "$bin_asm2sv -d $dbfasta -g $dbgff -l $tmplist -q $qfasta --cpu $each_cpu --span $initspan --plot -o $subdir";
+						my $cmd = "$hbinpath->{bin_asm2sv} -d $dbfasta -g $dbgff -l $tmplist -q $qfasta --cpu $each_cpu --span $initspan --plot -o $subdir";
 	#					if($qpsl ne 'null' && -e $qpsl){
 	#						$cmd .= " -a $qpsl";
 	#					}
 						if($neighbor_tlen){
 							$cmd .= " --neighbor $neighbor_tlen";
 						}
-						SAVE($shfile, $cmd);
+						Personal_asm2sv::SAVE($shfile, $cmd);
 						
-						my $thr = threads->new(\&Batch_plot, $shfile, $j, $qgene, $qfasta, $mthread_policy, $tmplist, $logfile, $each_cpu);
+						my $thr = threads->new(\&Personal_asm2sv::Batch_plot, $shfile, $j, $qgene, $qfasta, $mthread_policy, $tmplist, $logfile, $each_cpu);
 						push(@{$thrs}, $thr);
 					}
 					foreach my $thr (@{$thrs}){
@@ -1612,7 +2112,7 @@ elsif($ARGV[0] eq 'plot'){
 							next;
 						}
 						my $tmplist = "_query_$qgene.csv";
-						SAVE($tmplist, $hqgene->{$qgene});
+						Personal_asm2sv::SAVE($tmplist, $hqgene->{$qgene});
 						
 						my $subdir = $qgene."_f-".$initspan;
 						if($neighbor_tlen){
@@ -1624,16 +2124,16 @@ elsif($ARGV[0] eq 'plot'){
 						
 						my $shfile = "./cmdlog/cmd_$qgene"."_$qfasta.sh";
 						my $logfile = "./cmdlog/log_$qgene"."_$qfasta.txt";
-						my $cmd = "$bin_asm2sv -d $dbfasta -g $dbgff -l $tmplist -q $qfasta --cpu $each_cpu --span $initspan --plot -o $subdir";
+						my $cmd = "$hbinpath->{bin_asm2sv} -d $dbfasta -g $dbgff -l $tmplist -q $qfasta --cpu $each_cpu --span $initspan --plot -o $subdir";
 	#					if($qpsl ne 'null' && -e $qpsl){
 	#						$cmd .= " -a $qpsl";
 	#					}
 						if($neighbor_tlen){
 							$cmd .= " --neighbor $neighbor_tlen";
 						}
-						SAVE($shfile, $cmd);
+						Personal_asm2sv::SAVE($shfile, $cmd);
 						
-						my $thr = threads->new(\&Batch_plot, $shfile, $j, $qgene, $qfasta, $mthread_policy, $tmplist, $logfile, $each_cpu);
+						my $thr = threads->new(\&Personal_asm2sv::Batch_plot, $shfile, $j, $qgene, $qfasta, $mthread_policy, $tmplist, $logfile, $each_cpu);
 						push(@{$thrs}, $thr);
 					}
 					foreach my $thr (@{$thrs}){
@@ -1645,16 +2145,13 @@ elsif($ARGV[0] eq 'plot'){
 		}
 	}
 }
+#>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 elsif($ARGV[0] eq 'gfftolist'){
-	#---------------------------------------------------------//
-	my $dbgff;
-	my $help;
-
-	GetOptions('--gff=s' => \$dbgff, '--help' => \$help);
-
-	print "\n";
+	my ($dbgff, $rcsv, $help);
+	GetOptions('--gff=s' => \$dbgff, '--out=s' => \$rcsv, '--help' => \$help);
+	
 	if(! $dbgff || ! $dbgff =~ /\.gff/i || ! -e $dbgff){
-		print "! missing db gff. Gff file must have '.gff' extention. \n";
+		print "\n! missing db gff. Gff file must have '.gff' extention. \n";
 		$status = "missing";
 	}
 	if($status eq 'missing'){
@@ -1662,41 +2159,44 @@ elsif($ARGV[0] eq 'gfftolist'){
 		goto END;
 	}
 	
-	my $rcsv = $dbgff;
-	my @Chars = split(//, $dbgff);
-	if($rcsv =~ /\//){
-		my @tmp = split(/\//, $rcsv);
-		my $ntmp = @tmp;
-		my @tmpD;
-		for(my $i = 0; $i < $ntmp - 1; $i++){
-			push(@tmpD, $tmp[$i]);
-		}
-		$tmp[$ntmp - 1] =~ s/\.gff3//;
-		$tmp[$ntmp - 1] =~ s/\.gff//;
-		
-		if($Chars[0] eq '.'){
-			$rcsv = join("\/", @tmpD)."/summary_gene_".$tmp[$ntmp - 1].".csv";
-		}
-		elsif($Chars[0] eq '/'){
-			$rcsv = "/".join("\/", @tmpD)."/summary_gene_".$tmp[$ntmp - 1].".csv";
+	if(! $rcsv){
+		$rcsv = $dbgff;
+		my @Chars = split(//, $dbgff);
+		if($rcsv =~ /\//){
+			my @tmp = split(/\//, $rcsv);
+			my $ntmp = @tmp;
+			my @tmpD;
+			for(my $i = 0; $i < $ntmp - 1; $i++){
+				push(@tmpD, $tmp[$i]);
+			}
+			$tmp[$ntmp - 1] =~ s/\.gff3//;
+			$tmp[$ntmp - 1] =~ s/\.gff//;
+			
+			if($Chars[0] eq '.'){
+				$rcsv = join("\/", @tmpD)."/list_gene_".$tmp[$ntmp - 1].".csv";
+			}
+			elsif($Chars[0] eq '/'){
+				$rcsv = "/".join("\/", @tmpD)."/list_gene_".$tmp[$ntmp - 1].".csv";
+			}
+			else{
+				$dbgff = "./".$dbgff;
+				$rcsv = "./".join("\/", @tmpD)."/list_gene_".$tmp[$ntmp - 1].".csv";
+			}
 		}
 		else{
-			$dbgff = "./".$dbgff;
-			$rcsv = "./".join("\/", @tmpD)."/summary_gene_".$tmp[$ntmp - 1].".csv";
+			$rcsv =~ s/\.gff3//;
+			$rcsv =~ s/\.gff//;
+			$rcsv = "list_gene_".$rcsv.".csv";
 		}
 	}
-	else{
-		$rcsv =~ s/\.gff3//;
-		$rcsv =~ s/\.gff//;
-		$rcsv = "summary_gene_".$rcsv.".csv";
-	}
 	
-	my $cmd = "$bin_gfftolist $dbgff $rcsv";
+	my $cmd = "$hbinpath->{bin_gfftolist} $dbgff $rcsv";
 	print "! cmd=[$cmd]\n";
-	print "\nPress ENTER to proceed: ";
-	my $enter = <STDIN>;
-	system($cmd);
+	if(system($cmd) != 0){
+		print "! failed.\n";
+	}
 }
+
 
 END:{
 	print "\n! End of script.\n\n";
@@ -1714,32 +2214,43 @@ if(! $mode || $mode eq '1'){
 	$help_command =<<"EOS";
 
 Basic usage: 
-  /path/to/Asm2sv run or check or makecmd or gfftolist or unite or plot or updateref or findgene
+  /path/to/Asm2sv 'run' or 'check' or 'makecmd' or 'makelist' or 'gfftolist' or 'unite' or 'unifya2vcf' or 'plot' or 'updateref' or 'findgene' or 'inspect-SV' or 'pg-integrate'
+
+  check        : check files in config.tsv (e.g. fasta, gff, fastq)
+  run          : run pipeline
+  makecmd      : prepare shell script commands based on query list
+  makelist     : try to generate a query genome list for 'run'
+  gfftolist    : prepare gene ID list based on reference (base) genome GFF
+  unite        : generate data table based on multiple Asm2sv results
+  unifya2vcf   : consolidate SV between multiple Asm2sv results and output a multi-sample vcf file
+  inspect-SV   : inspect and define SV in user-specified genomic region based on multiple genome assemblies (fasta files)
+  pg-integrate : intgrate two vcf files then construct Vg graph
 EOS
 }
 elsif($mode eq '2'){
 	$help_command =<<"EOS";
 
 Basic usage: 
-  /path/to/Asm2sv $option -r [reference fasta] -g [reference gff3] -l [gene list] -q [query fasta] -a [alignment psl] -c [chr alias info] -o [directory] --thread [CPU thread] --neighbor [neighbor seq span]
+  /path/to/Asm2sv $option -r [reference fasta] -g [reference gff3] -l [gene list] -q [query fasta] -a [alignment psl] -c [chr alias info] -o [directory] -t [CPU thread] -n [neighbor seq span]
 
---refseq or -r        : reference fasta (.fasta, required)
---gff or -g           : reference GFF (.gff, required)
---list or -l          : list of gene to be analyzed (.csv or .txt, required)
---qfasta or -q        : query fasta (.fasta, required)
---sgff or -s          : query Gff (.gff, optional)
---alignpsl or -a      : LAST alignment (.psl, optional)
---neighbor or -n      : include [X] bp neighboring seq to analyze SV in addition to target (e.g. promoter)
---wo_orfsearch or -w  : without ORF prediction
---chralias or -c      : chromosome ID alias info (.tsv, optional)
---IDalias             : gene ID alias info (.tsv, optional)
---vcf                 : output VCF based on Asm2sv result
---dataID              : unique sample ID described in VCF (mandatory if --vcf is specified)
---plot                : outplot alignment dotplots focused on the region of each gene (a large number of png will be generated)
---thread or -t        : CPU thread number (default 16)
---xthread or -x       : CPU thread number for ORF search (default 16)
---output_dir or -o    : output directory
---help or -h          : display usage
+  --refseq or -r        : reference fasta (.fasta, required)
+  --gff or -g           : reference GFF (.gff, required)
+  --list or -l          : list of gene to be analyzed (.csv or .txt, required)
+  --qfasta or -q        : query fasta (.fasta, required)
+  --sgff or -s          : query Gff (.gff, optional)
+  --alignpsl or -a      : LAST alignment (.psl, optional)
+  --neighbor or -n      : include [X] bp neighboring seq to analyze SV
+  --wo_orfsearch or -w  : without ORF prediction
+  --chralias or -c      : chromosome ID alias info (.tsv, optional)
+  --IDalias             : gene ID alias info (.tsv, optional)
+  --vcf                 : output VCF based on Asm2sv result
+  --dataID              : unique sample ID string that will be described in output VCF (mandatory if --vcf is specified)
+  --mgsv or -m          : Gff-formatted list of large SV (e.g. spanning multiple gene region, optional)
+  --plot                : outplot alignment dotplots focused on the region of each gene (a large number of png will be generated)
+  --thread or -t        : CPU thread number (default 16)
+  --xthread or -x       : CPU thread number for ORF search (default 16)
+  --output_dir or -o    : output directory
+  --help or -h          : display usage
 EOS
 }
 elsif($mode eq '3'){
@@ -1748,93 +2259,16 @@ elsif($mode eq '3'){
 Basic usage: 
   /path/to/Asm2sv $option -l [datalist csv] -c [chr alias info] -t [CPU thread] -n [neighbor seq span]
 
---list or -l          : data file list (PATH of fasta, GFF, psl, and other files)
-                       *header should be "dbfasta" "dbgff" "genelist" "qfasta" "qpsl" "chralias"
+  --list or -l          : data file list (PATH of fasta, GFF, psl, and other files)
+                       *header should be "dbfasta" "dbgff" "genelist" "qfasta" "qgff" "qpsl" "outdir" "custom_prefix"
                        
---neighbor or -n      : include [X] bp neighboring seq to analyze SV in addition to target (e.g. promoter)
---thread or -t        : CPU thread number (default 16)
---xthread or -x       : CPU thread number for ORF search (default 16)
---chralias or -c      : chromosome ID alias info (.tsv, recommended)
---IDalias             : gene ID alias info (.tsv, optional)
---cluster             : use cluster pc
---help or -h          : display usage
-EOS
-}
-elsif($mode eq '4'){
-	$help_command =<<"EOS";
-
-Basic usage: 
-  /path/to/Asm2sv $option -l [datalist csv] -c [chr alias info]
-
---list or -l          : data file list (PATH of fasta, GFF, psl, and other files)
-                       *header should be "dbfasta" "dbgff" "genelist" "qfasta" "qpsl" "chralias"
-                       
---chralias or -c      : chromosome ID alias info (.tsv, required)
---prscan or -p        : InterProscan5 result
---IDalias             : gene ID alias info (.tsv, optional)
---help or -h          : display usage
-EOS
-}
-elsif($mode eq '5'){
-	$help_command =<<"EOS";
-
-Basic usage: 
-  /path/to/Asm2sv $option -r [reference fasta] -g [reference gff3] -q [fasta list] -i [gene ID list] -o [directory] --cpu [CPU thread] --flen [flanking seq span] --neighbor [neighbor seq span]
-
---refseq or -r        : reference fasta (.fasta, required)
---gff or -g           : reference Gff (.gff, required)
---qlist or -q         : list of genomic fasta file (.csv or txt, required)
---id or -i            : query gene ID list (.txt, required)
---flen or -f          : length of flanking seq for alignment plot (e.g. 50000,20000,1000)
---neighbor or -n      : include [X] bp neighboring seq to analyze SV in addition to target (e.g. promoter)
---pthread or -p       : fasta (default) or gene
---cpu or -c           : CPU thread number (default 4)
---output_dir or -o    : output directory
---help or -h          : display usage
-EOS
-}
-elsif($mode eq '6'){
-	$help_command =<<"EOS";
-
-Basic usage: 
-  /path/to/Asm2sv $option -g [reference gff3]
-
---gff or -g           : reference Gff (.gff, required)
---help or -h          : display usage
-EOS
-}
-elsif($mode eq '7'){
-	$help_command =<<"EOS";
-
-Basic usage: 
-  /path/to/Asm2sv $option -l [datalist csv] -a [seqID alias csv] -r [new fasta] -g [new Gff] -b [backup dir] --xthread [CPU thread]
-
---list or -l          : data file list (PATH of fasta, GFF, psl, and other files)
-                       *header should be "dbfasta" "dbgff" "genelist" "qfasta" "qpsl" "chralias"
-                       
---refseq or -r        : new reference sequence (.fasta, *)
---gff or -g           : new Gff (.gff, *)
---alias_seqID or -a   : alias for chromosome/scaffold ID in the new Gff (csv, column1 = previous, column2 = new)
---backup_dir or -b    : backup directory
---xthread or -x       : CPU thread number for ORF search (default 16)
---cluster             : use cluster pc
---help or -h          : display usage
-
-*seqID must be same with the previous fasta and Gff
-EOS
-}
-elsif($mode eq '8'){
-	$help_command =<<"EOS";
-
-Basic usage: 
-  /path/to/Asm2sv $option -i [datalist csv] -q [gene ID] --cpu [CPU thread]
-
---list or -l          : data file list (PATH of fasta, GFF, psl, and other files)
-                       *header should be "dbfasta" "dbgff" "genelist" "qfasta" "qpsl" "chralias"
-                       
---query or -q         : gene ID
---cpu or -c           : CPU thread number (default 4)
---help or -h          : display usage
+  --neighbor or -n      : include [X] bp neighboring seq to analyze SV
+  --thread or -t        : CPU thread number (default 16)
+  --xthread or -x       : CPU thread number for ORF search (default 16)
+  --chralias or -c      : chromosome ID alias info (.tsv, recommended)
+  --IDalias             : gene ID alias info (.tsv, optional)
+  --cluster             : use cluster pc
+  --help or -h          : display usage
 EOS
 }
 elsif($mode eq '4'){
@@ -1843,12 +2277,120 @@ elsif($mode eq '4'){
 Basic usage: 
   /path/to/Asm2sv $option -i [datalist csv] -c [chr alias info]
 
---list or -l          : data file list (PATH of fasta, GFF, psl, and other files)
-                       *header should be "dbfasta" "dbgff" "genelist" "qfasta" "qpsl" "chralias"
+  --list or -l        : data file list (PATH of fasta, GFF, psl, and other files)
+                       *header should be "dbfasta" "dbgff" "genelist" "qfasta" "qpsl" "outdir" "custom_prefix"
+                      
+  --chralias or -c    : chromosome ID alias info (tsv, required)
+  --th or -t          : \% threshold to select less conserved gene or element among population (default 70\%)
+  --help or -h        : display usage
+EOS
+}
+elsif($mode eq '5'){
+	$help_command =<<"EOS";
+
+Basic usage: 
+  /path/to/Asm2sv $option -r [reference fasta] -g [reference gff3] -q [fasta list] -i [gene ID list] -o [directory] -t [CPU thread] -f [flanking seq span] -n [neighbor seq span]
+
+  --refseq or -r      : reference fasta (.fasta, required)
+  --gff or -g         : reference Gff (.gff, required)
+  --qlist or -q       : list of genomic fasta file (.csv or txt, required)
+  --id or -i          : query gene ID list (.txt, required)
+  --flen or -f        : length of flanking seq for alignment plot (e.g. 50000,20000,1000)
+  --neighbor or -n    : include [X] bp neighboring seq to analyze SV
+  --pthread or -p     : fasta (default) or gene
+  --thread or -t        : CPU thread number (default 4)
+  --output_dir or -o  : output directory
+  --help or -h        : display usage
+EOS
+}
+elsif($mode eq '6'){
+	$help_command =<<"EOS";
+
+Basic usage: 
+  /path/to/Asm2sv $option -g [reference gff3]
+
+  --gff or -g         : reference Gff (.gff, required)
+  --help or -h        : display usage
+EOS
+}
+elsif($mode eq '7'){
+	$help_command =<<"EOS";
+
+Basic usage: 
+  /path/to/Asm2sv $option -l [datalist csv] -a [seqID alias csv] -r [new fasta] -g [new Gff] -b [backup dir] -x [CPU thread]
+
+  --list or -l        : data file list (PATH of fasta, GFF, psl, and other files)
+                       *header should be "dbfasta" "dbgff" "genelist" "qfasta" "qpsl" "outdir" "custom_prefix"
+                      
+  --refseq or -r      : new reference sequence (.fasta, *)
+  --gff or -g         : new Gff (.gff, *)
+  --alias_seqID or -a : alias for chromosome/scaffold ID in the new Gff (csv, column1 = previous, column2 = new)
+  --backup_dir or -b  : backup directory
+  --xthread or -x     : CPU thread number for ORF search (default 16)
+  --cluster           : use cluster pc
+  --help or -h        : display usage
+
+*seqID must be same with the previous fasta and Gff
+EOS
+}
+elsif($mode eq '8'){
+	$help_command =<<"EOS";
+
+Basic usage: 
+  /path/to/Asm2sv $option -l [datalist csv] -q [gene ID] -t [CPU thread]
+
+  --list or -l        : data file list (PATH of fasta, GFF, psl, and other files)
+                       *header should be "dbfasta" "dbgff" "genelist" "qfasta" "qpsl" "outdir" "custom_prefix"
+                      
+  --query or -q       : gene ID
+  --thread or -t        : CPU thread number (default 4)
+  --help or -h        : display usage
+EOS
+}
+elsif($mode eq '9'){
+	$help_command =<<"EOS";
+
+Basic usage: 
+  /path/to/Asm2sv $option -l [datalist csv] -t [CPU thread]
+
+  --list or -l        : data file list (PATH of fasta, GFF, psl, and other files)
+                       *header should be "dbfasta" "dbgff" "genelist" "qfasta" "qpsl" "outdir" "custom_prefix"
+                      
+  --thread or -t        : CPU thread number (default 4)
+  --help or -h        : display usage
+EOS
+}
+elsif($mode eq '10'){
+	$help_command =<<"EOS";
+
+Basic usage: 
+  /path/to/Asm2sv $option -l [datalist csv] -q [list of large SV target] -c [chr alias info] -t [CPU thread]
+
+  --list or -l          : data file list (PATH of fasta, GFF, psl, and other files)
+                       *header should be "dbfasta" "dbgff" "genelist" "qfasta" "qgff" "qpsl" "outdir" "custom_prefix"
                        
---chralias or -c      : chromosome ID alias info (tsv, required)
---th or -t            : \% threshold to select less conserved gene or element among population (default 70\%)
---help or -h          : display usage
+  --query or -q         : list of large SV target that will be inspected (e.g. chr18:1669749-1701771\\nchr20:42192316-42217414)
+  --r or -r             : ratio threshold of [length(ALT) / length(REF)] (1st screen)
+  --k or -k             : length threshold of [abs(length(REF) - length(ALT))] (1st screen)
+  --x or -x             : length threshold to divide a large and complex SV into multiple entries
+  --z or -z             : ratio threshold for [abs(length(SV1) - length(SV2)) / length(SV1 or SV2)] to merge similar SV
+  --output or -o        : output dir (optional)
+  --thread or -t        : CPU thread number (default 16)
+  --chralias or -c      : chromosome ID alias info (.tsv, recommended)
+  --help or -h          : display usage
+	
+EOS
+}
+elsif($mode eq 'l'){
+	$help_command =<<"EOS";
+
+Usage: 
+  /path/to/Asm2sv $option -d [target dir] -r [base fasta] -g [base gff]
+
+  --dir or -d         : target dir containing containing reference fasta and GFF (if current dir, type like '-d ./')
+  --refseq or -r      : base reference fasta (.fasta, required)
+  --gff or -g         : base reference Gff (.gff, required)
+  --help or -h        : display usage
 EOS
 }
 
@@ -1856,3209 +2398,4 @@ print $help_command;
 
 }
 
-
-#-------------------------------------------------------------------------------
-sub Check_finishedlist{
-my ($fintxt, $dir) = @_;
-
-#print "! reading [$fintxt]...\n";
-open(my $fh, "<", $fintxt) or return "false";
-my $judge = "false";
-while(my $line = <$fh>){
-	$line =~ s/\n//;
-	$line =~ s/\r//;
-	
-	unless($line){
-		next;
-	}
-	if($line eq $dir){
-#		print " $line = $dir (match)\n";
-		$judge = "true";
-		last;
-	}
-	else{
-#		print " $line != $dir\n";
-	}
-}
-close $fh;
-
-#print "! judge = [$judge]\n";
-
-return $judge;
-}
-
-
-#-------------------------------------------------------------------------------
-sub Sortbylength_tsv{
-my $lines = shift;
-
-if($lines){
-	my @L = split(/\n/, $lines);
-#	$result_all .= $prefix."\t".$ID."\t".$hstatus->{$ID}."\t".$seq."\t".$len."\n";
-	
-	my $AoA = [];
-	foreach my $l (@L){
-		my @A = split(/\t/, $l);
-		push(@{$AoA}, \@A);
-	}
-	@{$AoA} = sort {$b->[4] <=> $a->[4]} @{$AoA};
-	
-	my $fasta;
-	foreach my $A (@{$AoA}){
-#		$fasta .= ">".$A->[1]." status=".$A->[2]."\n".$A->[3]."\n";
-		$fasta .= ">".$A->[1]."\n".$A->[3]."\n";
-	}
-	return $fasta;
-}
-else{
-	return;
-}
-
-}
-
-
-#-------------------------------------------------------------------------------
-sub FindgeneID{
-my ($qid, $dbfasta, $dbgff, $genelist, $qfasta, $outdir, $sample_prefix, $t) = @_;
-
-my $prefix = $qfasta;
-$prefix =~ s/\.fasta//;
-$prefix =~ s/\.fa//;
-
-my @DD = split(/\//, $prefix);
-my $nDD = @DD;
-$prefix = $DD[$nDD - 1];
-
-if($sample_prefix eq 'null'){
-	$sample_prefix = $prefix;
-}
-
-print " thread [$t] : [$sample_prefix]...\n";
-my $judge = "false";
-if(-e $genelist){
-	open(my $fh, "<", $genelist) or die;
-	while(my $line = <$fh>){
-		$line =~ s/\n//;
-		$line =~ s/\r//;
-		
-		unless($line){
-			next;
-		}
-		my @A = split(/,/, $line);
-		if($A[0] =~ /$qid/i){
-			$judge = "true";
-			last;
-		}
-	}
-	close $fh;
-}
-
-my $result_BDBH = "";
-my $result_BDH = "";
-my $result_all = "";
-my $cnt_BDBH = 0;
-my $cnt_BDH = 0;
-my $cnt_all = 0;
-if($judge eq 'true'){
-	my $asm2sv_fasta = "./$outdir/selected_predict_orf_$prefix.fasta";
-	my $asm2sv_gff = "./$outdir/selected_predict_orf_$prefix.gff";
-	
-	if(-e $asm2sv_fasta && -e $asm2sv_gff){
-		open(my $fh1, "<", $asm2sv_gff) or die;
-		my $hstatus = {};
-		while(my $line = <$fh1>){
-			$line =~ s/\n//;
-			$line =~ s/\r//;
-			
-			unless($line){
-				next;
-			}
-			my @A = split(/\t/, $line);
-			if($A[2] && $A[2] eq 'transcript' && $A[8]){
-				my @tag = split(/\;/, $A[8]);
-				my $gid;
-				my $tid;
-				my $status;
-				foreach my $str (@tag){
-					if($str =~ /ID\=/){
-						$tid = $str;
-						$tid =~ s/ID\=//;
-					}
-					elsif($str =~ /Parent\=/){
-						$gid = $str;
-						$gid =~ s/Parent\=//;
-					}
-					elsif($str =~ /status\=/){
-						$status = $str;
-						$status =~ s/status\=//;
-					}
-				}
-				
-				if($gid && $tid && $status && $gid =~ /$qid/i && $tid =~ /$qid/i){
-					$hstatus->{$tid} = $status;
-				}
-			}
-		}
-		close $fh1;
-		
-		open(my $fh2, "<", $asm2sv_fasta) or die;
-		my $ID = "";
-		my $seq = "";
-		while(my $line = <$fh2>){
-			$line =~ s/\n//;
-			$line =~ s/\r//;
-			
-			unless($line){
-				next;
-			}
-			if($line =~ /\>/){
-				if($seq){
-					if($ID =~ /$qid/i && $hstatus->{$ID}){
-						my $len = length($seq);
-						my $rID = $ID;
-						my $qidr = "_".$qid;
-						$rID =~ s/$prefix/$sample_prefix/;
-						$rID =~ s/$qidr//;
-						$result_all .= $sample_prefix."\t".$rID."\t".$hstatus->{$ID}."\t".$seq."\t".$len."\n";
-						$cnt_all++;
-						
-						if($hstatus->{$ID} eq 'BDBH'){
-							$result_BDBH .= $sample_prefix."\t".$rID."\t".$hstatus->{$ID}."\t".$seq."\t".$len."\n";
-							$result_BDH .= $sample_prefix."\t".$rID."\t".$hstatus->{$ID}."\t".$seq."\t".$len."\n";
-							$cnt_BDBH++;
-							$cnt_BDH++;
-						}
-						elsif($hstatus->{$ID} eq 'BDH'){
-							$result_BDH .= $sample_prefix."\t".$rID."\t".$hstatus->{$ID}."\t".$seq."\t".$len."\n";
-							$cnt_BDH++;
-						}
-					}
-				}
-				
-				$ID = $line;
-				$ID =~ s/\>//;
-				$seq = "";
-			}
-			else{
-				$line =~ s/\.//;
-				if($line){
-					$seq .= $line;
-				}
-			}
-		}
-		close $fh2;
-		
-		if($seq){
-			if($ID =~ /$qid/i && $hstatus->{$ID}){
-				my $len = length($seq);
-				my $rID = $ID;
-				my $qidr = "_".$qid;
-				$rID =~ s/$prefix/$sample_prefix/;
-				$rID =~ s/$qidr//;
-				$result_all .= $sample_prefix."\t".$rID."\t".$hstatus->{$ID}."\t".$seq."\t".$len."\n";
-				$cnt_all++;
-				
-				if($hstatus->{$ID} eq 'BDBH'){
-					$result_BDBH .= $sample_prefix."\t".$rID."\t".$hstatus->{$ID}."\t".$seq."\t".$len."\n";
-					$result_BDH .= $sample_prefix."\t".$rID."\t".$hstatus->{$ID}."\t".$seq."\t".$len."\n";
-					$cnt_BDBH++;
-					$cnt_BDH++;
-				}
-				elsif($hstatus->{$ID} eq 'BDH'){
-					$result_BDH .= $sample_prefix."\t".$rID."\t".$hstatus->{$ID}."\t".$seq."\t".$len."\n";
-					$cnt_BDH++;
-				}
-			}
-		}
-	}
-}
-else{
-	print " thread [$t] : [$sample_prefix] | missing query [$qid] in [$genelist]...\n";
-}
-
-my $rh = {};
-if(! $result_all){
-	print " thread [$t] : [$sample_prefix] | no sequence found for query [$qid]...\n";
-}
-else{
-	if($result_BDBH){
-		$rh->{tsv_BDBH} .= $result_BDBH;
-		$rh->{cnt_BDBH} = $cnt_BDBH;
-	}
-	if($result_BDH){
-		$rh->{tsv_BDH} .= $result_BDH;
-		$rh->{cnt_BDH} = $cnt_BDH;
-	}
-	if($result_all){
-		$rh->{tsv_all} .= $result_all;
-		$rh->{cnt_all} = $cnt_all;
-	}
-}
-
-return $rh;
-}
-
-
-#-------------------------------------------------------------------------------
-sub FixGff{
-my $file = shift;
-
-unless(-e $file){
-	return;
-}
-
-my $backup = "_original_".$file;
-unless(-e $backup){
-	system("cp $file $backup");
-}
-
-print "! fix and sorting [$file]...\n";
-open(my $fh, "<", $file) or die;
-my $AoG1 = [];
-my $AoG2 = [];
-my $gh = {};
-my $th = {};
-my $t2g = {};
-my $g2t = {};
-my $cnt_gid = 0;
-while(my $line = <$fh>){
-	$line =~ s/\n//;
-	$line =~ s/\r//;
-	
-	unless($line){
-		next;
-	}
-	elsif($line =~ /\#/){
-		next;
-	}
-	
-	my @A = split(/\t/, $line);
-	my @tag = split(/\;/, $A[8]);
-	my $tid;
-	my $gid;
-	
-	if($A[2] eq 'gene'){
-		foreach my $val (@tag){
-			if($val =~ /ID\=/ && $val !~ /Alt/i){
-				$gid = $val;
-				$gid =~ s/ID\=//;
-				last;
-			}
-		}
-		
-		my @tmp;
-		push(@tmp, $gid);
-		push(@tmp, $A[0]);
-		push(@tmp, $A[3]);
-		
-		if($A[0] !~ /scaffold/i && $A[0] !~ /mithoch/i && $A[0] !~ /chloro/i){
-			push(@{$AoG1}, \@tmp);
-		}
-		else{
-			push(@{$AoG2}, \@tmp);
-		}
-		
-		$gh->{$gid}{pos0} = $A[3];
-		$gh->{$gid}{pos1} = $A[4];
-		$gh->{$gid}{method} = $A[1];
-		$gh->{$gid}{numTID} = 0;
-		
-		$A[1] = "Asm2sv";
-		$gh->{$gid}{header} = join("\t", @A)."\n";
-		$cnt_gid++;
-	}
-	elsif($A[2] eq 'transcript' || $A[2] eq 'mRNA'){
-		foreach my $val (@tag){
-			if($val =~ /ID\=/ && $val !~ /Alt/i){
-				$tid = $val;
-				$tid =~ s/ID\=//;
-			}
-			elsif($val =~ /Parent\=/ && $val !~ /Alt/i){
-				$gid = $val;
-				$gid =~ s/Parent\=//;
-			}
-		}
-		
-		if($gid =~ /_gthTarget=mRNA/){
-			my @tmp = split(/_gthTarget=mRNA/, $gid);
-			$gid = $tmp[0]."_gth";
-			$A[8] = "ID=".$tid."\;Parent=".$gid;
-		}
-		
-		$g2t->{$gid} .= $tid."\n";
-		$gh->{$gid}{numTID} += 1;
-		$th->{$tid}{pos0} = $A[3];
-		$th->{$tid}{pos1} = $A[4];
-		
-		$A[1] = "Asm2sv";
-		$th->{$tid}{header} = join("\t", @A)."\n";
-		$t2g->{$tid} = $gid;
-	}
-	elsif($A[2] eq 'CDS'){
-		foreach my $val (@tag){
-			if($val =~ /Parent\=/){
-				$tid = $val;
-				$tid =~ s/Parent\=//;
-				last;
-			}
-		}
-		
-		$th->{$tid}{CDS} .= join("\t", @A)."\n";
-	}
-	else{
-		foreach my $val (@tag){
-			if($val =~ /Parent\=/){
-				$tid = $val;
-				$tid =~ s/Parent\=//;
-				last;
-			}
-		}
-		
-		$th->{$tid}{other} .= join("\t", @A)."\n";
-	}
-}
-close $fh;
-
-#print "! [$cnt_gid] gene ID found in [$file]\n";
-
-@{$AoG1} = sort {$a->[2] <=> $b->[2]} @{$AoG1};
-@{$AoG1} = sort {$a->[1] cmp $b->[1]} @{$AoG1};
-@{$AoG2} = sort {$a->[2] <=> $b->[2]} @{$AoG2};
-@{$AoG2} = sort {$a->[1] cmp $b->[1]} @{$AoG2};
-
-my $rgff = "##gff-version 3\n";
-foreach my $tmp (@{$AoG1}){
-	my $gid = $tmp->[0];
-	my $method = $gh->{$gid}{method};
-	
-	unless($g2t->{$gid}){
-		next;
-	}
-	
-	my @TID = split(/\n/, $g2t->{$gid});
-	my $each_rgff;
-	foreach my $tid (@TID){
-		if($method =~ /gth/){
-			my $dline = $th->{$tid}{CDS};
-			if($th->{$tid}{other}){
-				$dline .= $th->{$tid}{other};
-			}
-			
-			my @L = split(/\n/, $dline);
-			my $AoL = [];
-			foreach my $line (@L){
-				my @A = split(/\t/, $line);
-				push(@{$AoL}, \@A);
-			}
-			@{$AoL} = sort{$a->[3] <=> $b->[3]} @{$AoL};
-			
-			$dline = "";
-			foreach my $A (@{$AoL}){
-				$A->[1] = "Asm2sv";
-				$dline .= join("\t", @{$A})."\n";
-			}
-			$each_rgff .= $th->{$tid}{header}.$dline;
-		}
-		elsif($method =~ /miniprot/){
-			my $dline = $th->{$tid}{CDS};
-			if($th->{$tid}{other}){
-				$dline .= $th->{$tid}{other};
-			}
-			
-			my @L = split(/\n/, $dline);
-			my $AoL = [];
-			foreach my $line (@L){
-				my @A = split(/\t/, $line);
-				
-				if($A[2] eq 'CDS'){
-					my @B = @A;
-					$B[2] = "exon";
-					my @tag = split(/\;/, $B[8]);
-					$tag[0] =~ s/\.CDS/\.exon/;
-					$B[8] = join("\;", @tag);
-					push(@{$AoL}, \@B);
-				}
-				elsif($A[2] eq 'exon'){
-					next;
-				}
-				push(@{$AoL}, \@A);
-			}
-			@{$AoL} = sort{$a->[3] <=> $b->[3]} @{$AoL};
-			
-			$dline = "";
-			foreach my $A (@{$AoL}){
-				$A->[1] = "Asm2sv";
-				$dline .= join("\t", @{$A})."\n";
-			}
-			$each_rgff .= $th->{$tid}{header}.$dline;
-		}
-	}
-	
-	if($each_rgff){
-		$rgff .= $gh->{$gid}{header};
-		$rgff .= $each_rgff;
-	}
-}
-foreach my $tmp (@{$AoG2}){
-	my $gid = $tmp->[0];
-	my $method = $gh->{$gid}{method};
-	
-	unless($g2t->{$gid}){
-		next;
-	}
-	
-	my @TID = split(/\n/, $g2t->{$gid});
-	my $each_rgff;
-	foreach my $tid (@TID){
-		if($method =~ /gth/){
-			my $dline = $th->{$tid}{CDS};
-			if($th->{$tid}{other}){
-				$dline .= $th->{$tid}{other};
-			}
-			
-			my @L = split(/\n/, $dline);
-			my $AoL = [];
-			foreach my $line (@L){
-				my @A = split(/\t/, $line);
-				push(@{$AoL}, \@A);
-			}
-			@{$AoL} = sort{$a->[3] <=> $b->[3]} @{$AoL};
-			
-			$dline = "";
-			foreach my $A (@{$AoL}){
-				$A->[1] = "Asm2sv";
-				$dline .= join("\t", @{$A})."\n";
-			}
-			$each_rgff .= $th->{$tid}{header}.$dline;
-		}
-		elsif($method =~ /miniprot/){
-			my $dline = $th->{$tid}{CDS};
-			if($th->{$tid}{other}){
-				$dline .= $th->{$tid}{other};
-			}
-			
-			my @L = split(/\n/, $dline);
-			my $AoL = [];
-			foreach my $line (@L){
-				my @A = split(/\t/, $line);
-				
-				if($A[2] eq 'CDS'){
-					my @B = @A;
-					$B[2] = "exon";
-					my @tag = split(/\;/, $B[8]);
-					$tag[0] =~ s/\.CDS/\.exon/;
-					$B[8] = join("\;", @tag);
-					push(@{$AoL}, \@B);
-				}
-				elsif($A[2] eq 'exon'){
-					next;
-				}
-				push(@{$AoL}, \@A);
-			}
-			@{$AoL} = sort{$a->[3] <=> $b->[3]} @{$AoL};
-			
-			$dline = "";
-			foreach my $A (@{$AoL}){
-				$A->[1] = "Asm2sv";
-				$dline .= join("\t", @{$A})."\n";
-			}
-			$each_rgff .= $th->{$tid}{header}.$dline;
-		}
-	}
-	
-	if($each_rgff){
-		$rgff .= $gh->{$gid}{header};
-		$rgff .= $each_rgff;
-	}
-}
-
-if($rgff){
-	open(my $rfh, ">", $file);
-	print $rfh $rgff;
-	close $rfh;
-	print "! revised [$file]\n";
-}
-
-}
-
-
-#-------------------------------------------------------------------------------
-sub CheckORFsearch_prevresult{
-my $file = shift;
-
-open(my $fh, "<", $file);
-my $judge = "false";
-my $cnt = 0;
-my $cnt_na = 0;
-my $cnt_pr = 0;
-while(my $line = <$fh>){
-	$line =~ s/\n//;
-	$line =~ s/\r//;
-	
-	if($cnt > 0){
-		my @A = split(/\t/, $line);
-		my $numA = @A;
-		if(! $A[34]){
-			$judge = "false";
-			last;
-		}
-		elsif($A[34] eq '-' || $A[34] eq 'null'){
-			$cnt_na++;
-		}
-		elsif($A[34] =~ /[0-9]/){
-			$cnt_pr++;
-		}
-	}
-	$cnt++;
-}
-close $fh;
-
-#if($cnt_pr > int($cnt / 4) ){
-if($cnt_pr > 0){
-	$judge = "true";
-}
-
-return $judge;
-}
-
-
-#-------------------------------------------------------------------------------
-sub ResetORFresult{
-my $file = shift;
-
-open(my $fh, "<", $file);
-my $nlines = "";
-my $cnt = 0;
-while(my $line = <$fh>){
-	$line =~ s/\n//;
-	$line =~ s/\r//;
-	
-	if($cnt == 0){
-		$nlines .= $line."\n";
-	}
-	else{
-		my @A = split(/\t/, $line);
-		my $numA = @A;
-		if($numA > 35){
-			for(my $i = 34; $i < 39; $i++){
-				$A[$i] = "-";
-			}
-		}
-		$nlines .= join("\t", @A)."\n";
-	}
-	$cnt++;
-}
-close $fh;
-
-open(my $rfh, ">", $file);
-print $rfh $nlines;
-close $rfh;
-
-}
-
-
-#-------------------------------------------------------------------------------
-sub Read_datalist{
-my $file = shift;
-my $option = shift;
-my $gid_alias = shift;
-
-if(! $gid_alias || ! -e $gid_alias){
-	$gid_alias = "null";
-}
-
-print "! reading data list [$file]...\n";
-open(my $fh, "<", $file);
-my $AoA = [];
-my @H;
-my $cnt = 0;
-my $err = 0;
-my $nrfasta = {};
-my $nrgff = {};
-while(my $line = <$fh>){
-	$line =~ s/\n//;
-	$line =~ s/\r//;
-	
-	if(! $line || $line =~ /\#/){
-		next;
-	}
-	else{
-		my @A = split(/,/, $line);
-		my $numA = @A;
-		
-		if($numA > 8){
-			$numA = 8;
-		}
-		elsif($numA < 8){
-			print "! expect column = 8 but only [$numA]...\n";
-			$err++;
-		}
-		
-		if($line =~ /dbfasta/ && $line =~ /qfasta/){
-			# dbfasta	dbgff	genelist	qfasta	qgff	qpsl	outdir	custom_prefix
-			
-			for(my $i = 0; $i < $numA; $i++){
-				push(@H, $A[$i]);
-			}
-			next;
-		}
-		else{
-			$cnt++;
-			my $missing = 0;
-			for(my $i = 0; $i < $numA; $i++){
-				if($H[$i] eq 'qpsl' || $H[$i] eq 'qgff' || $H[$i] eq 'chralias' || $H[$i] eq 'prev_result'){
-					if(! $A[$i] || ! -e $A[$i]){
-						$A[$i] = "null";
-					}
-				}
-				elsif($H[$i] eq 'outdir'){
-					if(! $A[$i] || $A[$i] eq '-' || $A[$i] eq 'NA' || $A[$i] eq 'na' || $A[$i] eq 'N/A' || $A[$i] eq 'n.a.'){
-						$A[$i] = "null";
-					}
-				}
-				elsif($H[$i] eq 'sample_prefix' || $H[$i] eq 'custom_prefix'){
-					if(! $A[$i] || $A[$i] eq '-' || $A[$i] eq 'NA' || $A[$i] eq 'na' || $A[$i] eq 'N/A' || $A[$i] eq 'n.a.'){
-						$A[$i] = "null";
-					}
-				}
-				else{
-					if(! -e $A[$i]){
-						print " [$cnt] : missing [$A[$i]]\n";
-						$missing++;
-					}
-				}
-			}
-			if($missing == 0){
-				my $hash = {};
-				for(my $i = 0; $i < $numA; $i++){
-					$hash->{$H[$i]} = $A[$i];
-				}
-				
-				my @tmp0 = split(/\//, $hash->{dbfasta});
-				my $ntmp0 = @tmp0;
-				my $dbpref = $tmp0[$ntmp0 - 1];
-				$dbpref =~ s/\.fasta//;
-				$dbpref =~ s/\.fa//;
-				$hash->{dbpref} = $dbpref;
-				
-#				$nrfasta->{$tmp0[$ntmp0 - 1]} = 1;
-				$nrfasta->{$dbpref} = 1;
-				
-				my @tmp1 = split(/\//, $hash->{qfasta});
-				my $ntmp1 = @tmp1;
-				my $qpref = $tmp1[$ntmp1 - 1];
-				$qpref =~ s/\.fasta//;
-				$qpref =~ s/\.fa//;
-				$hash->{qpref} = $qpref;
-				
-				my @tmp2 = split(/\//, $hash->{dbgff});
-				my $ntmp2 = @tmp2;
-				my $dbgff = $tmp2[$ntmp2 - 1];
-				
-#				$nrgff->{$tmp2[$ntmp2 - 1]} = 1;
-				$nrgff->{$dbgff} = 1;
-				
-				my @tmp3 = split(/\//, $hash->{qgff});
-				my $ntmp3 = @tmp3;
-				my $qgff = $tmp3[$ntmp3 - 1];
-				
-				my $expected_psl_name = "lastal_q-".$qpref."_DB-".$dbpref;
-				if(! $hash->{outdir}){
-					$hash->{outdir} = "result_asm2sv_".$dbpref."_vs_".$qpref;
-				}
-				my $expected_svresult = "./$hash->{outdir}/rev_summary_asm2sv_".$qpref.".tsv";
-				my $expected_svresult_alias = "./$hash->{outdir}/rev_summary_asm2sv_".$qpref."_aliasID.tsv";
-				my $expected_prefictorf = "./$hash->{outdir}/selected_predict_orf_".$qpref.".fasta";
-				
-				if($option eq 'makecmd'){
-					if($hash->{qpsl} && $hash->{qpsl} ne 'null' && -e $hash->{qpsl}){
-						if($hash->{qpsl} !~ /$expected_psl_name/){
-							print "! specified file [$hash->{qpsl}] does not match the expected file name [$expected_psl_name], skip...\n";
-							$hash->{qpsl} = "null";
-						}
-						
-						if($hash->{qgff} && $hash->{qgff} ne 'null' && -e $hash->{qgff}){
-							print " [$cnt] : db=[$hash->{dbfasta}] q=[$hash->{qfasta} + $hash->{qgff}] psl=[$hash->{qpsl}] <OK>\n";
-						}
-						else{
-							print " [$cnt] : db=[$hash->{dbfasta}] q=[$hash->{qfasta}] psl=[$hash->{qpsl}] <OK>\n";
-						}
-						push(@{$AoA}, $hash);
-					}
-					elsif($hash->{qpsl} && $hash->{qpsl} ne 'null' && ! -e $hash->{qpsl}){
-						print " [$cnt] : db=[$hash->{dbfasta}] q=[$hash->{qfasta}] | psl=[$hash->{qpsl}] <not found> skip...\n";
-					}
-					else{
-						if($hash->{qgff} && $hash->{qgff} ne 'null' && -e $hash->{qgff}){
-							print " [$cnt] : db=[$hash->{dbfasta}] q=[$hash->{qfasta} + $hash->{qgff}] <OK>\n";
-						}
-						else{
-							print " [$cnt] : db=[$hash->{dbfasta}] q=[$hash->{qfasta}] <OK>\n";
-						}
-						push(@{$AoA}, $hash);
-					}
-				}
-				elsif($option eq 'unite' || $option eq 'updateref' || $option eq 'findgene'){
-					if($option eq 'unite' && $gid_alias && -e $expected_svresult_alias){
-						$expected_svresult = $expected_svresult_alias;
-					}
-					
-					if(-e $expected_svresult){
-						if($dbpref eq $qpref){
-							if($option eq 'unite'){
-								print " [$cnt] : sv result=[$expected_svresult] <OK> *reference\n";
-							}
-							$hash->{refgenome} = $dbpref;
-							$hash->{reffasta} = $hash->{dbfasta};
-							$hash->{refgff} = $hash->{dbgff};
-						}
-						elsif($option eq 'unite'){
-							print " [$cnt] : sv result=[$expected_svresult] <OK>\n";
-						}
-						$hash->{svresult} = $expected_svresult;
-						$hash->{predictorf} = $expected_prefictorf;
-						push(@{$AoA}, $hash);
-					}
-					else{
-						print " [$cnt] : missing [$expected_svresult]...\n";
-					}
-				}
-			}
-			else{
-				$err = 1;
-			}
-		}
-	}
-}
-close $fh;
-
-my @NRF = keys(%{$nrfasta});
-my @NRG = keys(%{$nrgff});
-my $num_NRF = @NRF;
-my $num_NRG = @NRG;
-my $unique_reffasta = "";
-my $unique_refgff = "";
-
-if($num_NRF == 1 && $num_NRG == 1){
-	print "! dbfasta and dbgff are unique : [$NRF[0]] [$NRG[0]] <OK>\n";
-	$unique_reffasta = $NRF[0];
-	$unique_refgff = $NRG[0];
-}
-elsif($err == 0){
-	print "\n! error : duplicated dbfasta and/or dbgff entries...\n";
-	print "  - [$num_NRF] dbfasta : @NRF\n";
-	print "  - [$num_NRG] dbgff : @NRG\n";
-	$err = 1;
-}
-if($err == 0){
-	print "! total [$cnt] samples\n";
-}
-
-if($option eq 'updateref'){
-	return ($AoA, $err, $unique_reffasta, $unique_refgff);
-}
-else{
-	return ($AoA, $err);
-}
-
-}
-
-
-#-------------------------------------------------------------------------------
-sub Batch_plot{
-my $shfile = shift;
-my $t = shift;
-my $qgene = shift;
-my $qfasta = shift;
-my $mpolicy = shift;
-my $tmplist = shift;
-my $logfile = shift;
-my $each_cpu = shift;
-
-if($mpolicy eq 'fasta'){
-	print " thread [$t] : [$qfasta]\n";
-}
-elsif($mpolicy eq 'gene'){
-	print " thread [$t] : [$qgene]\n";
-}
-if(system("bash $shfile >> $logfile 2>&1") != 0){
-	print "! thread [$t] : failed\n";
-}
-#else{
-#	print "! thread [$t] : finished\n";
-#}
-if(-e $tmplist){
-	system("rm $tmplist");
-}
-
-}
-
-
-#-------------------------------------------------------------------------------
-sub ConvertGID_final_summary{
-my ($rfile_final, $gid_alias) = @_;
-
-print " - [$gid_alias] is specified as gene ID alias\n";
-my $halias = {};
-if(-e $gid_alias){
-	open(my $fh, "<", $gid_alias);
-	my $icns = -1;
-	my $iori = -1;
-	my $cnt_skip = 0;
-	while(my $line = <$fh>){
-		$line =~ s/\n//;
-		$line =~ s/\r//;
-		unless($line){
-			next;
-		}
-		my @A = split(/,/, $line);
-		my $numA = @A;
-		if($line =~ /qID_consensus/ && $line =~ /qID_original/){
-			for(my $i = 0; $i < $numA; $i++){
-				if($A[$i] eq 'qID_consensus'){
-					$icns = $i;
-				}
-				elsif($A[$i] eq 'qID_original'){
-					$iori = $i;
-				}
-			}
-		}
-		else{
-			if($icns < 0 || ! $A[$icns]){
-				print " - missing column for 'qID_consensus', skip...\n";
-				return;
-			}
-			if($iori < 0 || ! $A[$iori]){
-				print " - missing column for 'qID_original', skip...\n";
-				return;
-			}
-			if(! $A[$icns] || $A[$icns] eq '-' || $A[$icns] eq 'NA' || $A[$icns] eq 'na' || $A[$icns] eq 'N/A'){
-				$A[$icns] = $A[$iori];
-			}
-			if(! $halias->{$A[$icns]}){
-				$halias->{$A[$icns]} = $A[$iori];		# convert qID_consensus to qID_original
-			}
-			if($A[$iori] && $A[$iori] =~ /GlymaJER/ && $A[0] =~ /GlymaJER/ && $A[0] ne $A[$iori]){
-#				print " $A[0] -> $A[$iori]\n";
-				$halias->{$A[0]} = $A[$iori];			# convert "old qID_original (A[0])" to qID_original
-			}
-		}
-	}
-	close $fh;
-}
-
-if(-e $rfile_final){
-	open(my $fh, "<", $rfile_final);
-	my $rev = "";
-	my $cnt_rep = 0;
-	while(my $line = <$fh>){
-		$line =~ s/\n//;
-		$line =~ s/\r//;
-		unless($line){
-			next;
-		}
-		my @A = split(/\t/, $line);
-		my $numA = @A;
-		if($line =~ /directory/ && $line =~ /dbfasta/){
-			$rev .= $line."\n";
-		}
-		else{
-			if($halias->{$A[23]} && $halias->{$A[23]} ne '-'){
-				$A[23] = $halias->{$A[23]};
-				$cnt_rep++;
-			}
-			$rev .= join("\t", @A)."\n";
-		}
-	}
-	close $fh;
-	
-	print " - [$cnt_rep] gene ID replaced\n";
-	$rfile_final =~ s/\.tsv//;
-	$rfile_final .= "_aliasID.tsv";
-	open(my $rfh, ">", $rfile_final);
-	print $rfh $rev;
-	close $rfh;
-	print "! output [$rfile_final]\n";
-}
-
-}
-
-
-#-------------------------------------------------------------------------------
-sub Summarize_result{
-my $hash = shift;
-my $genelist = shift;
-my $dbpref = shift;
-my $qpref = shift;
-my $g2tdb = shift;
-my $rfile_final = shift;
-my $log_final = shift;
-my $neighbor_tlen = shift;
-my $skip_orfsearch = shift;
-my $rorf_final = shift;
-my $rgff_final = shift;
-
-my $hentry = {};
-my $log_stat = "";
-if(-e $genelist){
-	print "\n! reading entry list [$genelist]...\n";
-	open(my $fh, "<", $genelist);
-	my $cnt = 0;
-	my $cnt_present1 = 0;
-	my $cnt_present2 = 0;
-	my $cnt_present3 = 0;
-	my $cnt_absent1 = 0;
-	my $cnt_absent2 = 0;
-	while(my $line = <$fh>){
-		$line =~ s/\n//;
-		$line =~ s/\r//;
-		
-		unless($line){
-			next;
-		}
-		
-		my @A = split(/,/, $line);
-		unless($g2tdb->{$A[0]}){
-			next;
-		}
-		$hentry->{$A[0]} = 1;
-		
-		if(! $hash->{$A[0]}{P} && ! $hash->{$A[0]}{P0} && ! $hash->{$A[0]}{P1} && ! $hash->{$A[0]}{P2} && ! $hash->{$A[0]}{P3} && ! $hash->{$A[0]}{A}){
-#			print "$line\n";
-			$hash->{$A[0]}{A} = "$qpref\t$dbpref\t$A[1]\t-\t-\t$A[2]\t$A[3]\t$qpref\tno hit or not target\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t$A[0]\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-";
-			$hash->{$A[0]}{i} = "-";
-			$cnt_absent1++;
-		}
-		elsif($hash->{$A[0]}{P}){
-			$cnt_present1++;
-		}
-		elsif($hash->{$A[0]}{P0}){
-			$cnt_present2++;
-		}
-		elsif($hash->{$A[0]}{P1}){
-			$cnt_present3++;
-		}
-		elsif($hash->{$A[0]}{P2}){
-			$cnt_present2++;
-		}
-		elsif($hash->{$A[0]}{P3}){
-			$cnt_present3++;
-		}
-		elsif($hash->{$A[0]}{A}){
-			$cnt_absent2++;
-		}
-		$cnt++;
-	}
-	close $fh;
-	
-	if($skip_orfsearch){
-		print "! total [$cnt] entries\n";
-		print " - [$cnt_present1] = confirmed alignment\n";
-#		print " - [$cnt_present2] = confirmed alignment but missing ORF\n";
-		print " - [$cnt_present3] = confirmed alignment partly\n";
-		print " - [$cnt_absent2] = missing alignment\n";
-		print " - [$cnt_absent1] = missing entry\n";
-		
-		$log_stat .= "gene_list\t$genelist\n";
-		$log_stat .= "confirmed alignment\t$cnt_present1\n";
-#		$log_stat .= "confirmed alignment but missing ORF\t$cnt_present2\n";
-		$log_stat .= "confirmed alignment partly\t$cnt_present3\n";
-		$log_stat .= "missing alignment\t$cnt_absent2\n";
-		$log_stat .= "missing entry\t$cnt_absent1\n";
-	}
-	else{
-		print "! total [$cnt] entries\n";
-		print " - [$cnt_present1] = confirmed both alignment and ORF\n";
-		print " - [$cnt_present2] = confirmed alignment but missing ORF\n";
-		print " - [$cnt_present3] = confirmed alignment partly\n";
-		print " - [$cnt_absent2] = missing alignment\n";
-		print " - [$cnt_absent1] = missing entry\n";
-		
-		$log_stat .= "gene_list\t$genelist\n";
-		$log_stat .= "confirmed both alignment and ORF\t$cnt_present1\n";
-		$log_stat .= "confirmed alignment but missing ORF\t$cnt_present2\n";
-		$log_stat .= "confirmed alignment partly\t$cnt_present3\n";
-		$log_stat .= "missing alignment\t$cnt_absent2\n";
-		$log_stat .= "missing entry\t$cnt_absent1\n";
-	}
-}
-
-my @GID = keys(%{$hash});
-my $AoA = [];
-my $orf_fasta = "";
-my $orf_gff = "";
-my $nrseq = {};
-foreach my $gid (@GID){
-	if(! $hentry->{$gid}){
-		next;
-	}
-	
-	my @A;
-	if($hash->{$gid}{P}){
-		@A = split(/\t/, $hash->{$gid}{P});
-#		$hash->{$gid}{i} .= " P";
-		push(@A, $hash->{$gid}{i});
-	}
-	elsif($hash->{$gid}{P0}){
-		@A = split(/\t/, $hash->{$gid}{P0});
-#		$hash->{$gid}{i} .= " P0";
-		push(@A, $hash->{$gid}{i});
-		$A[22] .= " but missing ORF";
-	}
-	elsif($hash->{$gid}{P1}){
-		@A = split(/\t/, $hash->{$gid}{P1});
-#		$hash->{$gid}{i} .= " P1";
-		push(@A, $hash->{$gid}{i});
-	}
-	elsif($hash->{$gid}{P2}){
-		@A = split(/\t/, $hash->{$gid}{P2});
-#		$hash->{$gid}{i} .= " P2";
-		push(@A, $hash->{$gid}{i});
-		$A[22] .= " but missing ORF";
-	}
-	elsif($hash->{$gid}{P3}){
-		@A = split(/\t/, $hash->{$gid}{P3});
-#		$hash->{$gid}{i} .= " P3";
-		push(@A, $hash->{$gid}{i});
-	}
-	elsif($hash->{$gid}{A}){
-		@A = split(/\t/, $hash->{$gid}{A});
-		push(@A, $hash->{$gid}{i});
-	}
-	push(@{$AoA}, \@A);
-	
-	if($hash->{$gid}{orf}){
-		my $each_orf_fasta = $hash->{$gid}{orf};
-		
-		unless($nrseq->{seq}{$gid}){
-			$orf_fasta .= $hash->{$gid}{orf};
-			$nrseq->{seq}{$gid} = 1;
-		}
-	}
-	if($hash->{$gid}{pgff}){
-		my $each_orf_gff = $hash->{$gid}{pgff};
-		
-		unless($nrseq->{gff}{$gid}){
-			$orf_gff .= $hash->{$gid}{pgff};
-			$nrseq->{gff}{$gid} = 1;
-		}
-	}
-#	else{
-#		print "! missing orf for [$gid]...\n";
-#		sleep(1);
-#	}
-}
-
-@{$AoA} = sort {$a->[5] <=> $b->[5]} @{$AoA};
-@{$AoA} = sort {$a->[2] cmp $b->[2]} @{$AoA};
-
-my $header_summary = "directory\tdbfasta\tseqid\tpos0\tpos1\tsp0\tsp1\tqfasta\tqfasta seqid\thit pos0\thit pos1\tgroup\thit sp0\thit sp1\tbp (sp0-sp1)\tbp hit-align (sp0-sp1)\tbp hit-span (sp0-sp1)\tbp hit-span woN (sp0-sp1)\tbp insertion\talign ratio (1=not disrupted)\tinsert ratio (1=not disrupted)\tseq normality (1=not disrupted)\tjudge\tgene_id\t";
-$header_summary .= "5'-promoter bp hit ($neighbor_tlen bp)\t5'-promoter align ratio ($neighbor_tlen bp)\t3'-UTR bp hit ($neighbor_tlen bp)\t3'-UTR align ratio ($neighbor_tlen bp)\t";
-$header_summary .= "5' flanking bp hit\t5' flanking align ratio\t3' flanking bp hit\t3' flanking align ratio\t";
-$header_summary .= "protein coding\tdb protein length\tq protein length (predicted)\talign length\t\%similarity\t\%coverage\tscore\tflanking seq length for initial search\n";
-
-my $r = $header_summary;
-
-my $cnthit_with_neighbor = 0;
-my $cnthit_wo_neighbor = 0;
-foreach my $A (@{$AoA}){
-	if($A->[2] !~ /scaffold/i){
-		if($A->[39] && $A->[39] ne '-' && $A->[3] ne '-' && $A->[5] ne '-' && $A->[3] =~ /\d/ && $A->[5] =~ /\d/){
-			if($A->[39] < 5000){
-				$A->[22] .= " (may be complex or translocation)";
-				$cnthit_wo_neighbor++;
-			}
-			else{
-				$cnthit_with_neighbor++;
-			}
-		}
-		$r .= join("\t", @{$A})."\n";
-	}
-}
-foreach my $A (@{$AoA}){
-	if($A->[2] =~ /scaffold/i){
-		if($A->[39] && $A->[39] ne '-' && $A->[3] ne '-' && $A->[5] ne '-' && $A->[3] =~ /\d/ && $A->[5] =~ /\d/){
-			if($A->[39] < 5000){
-				$A->[22] .= " (may be complex or translocation)";
-				$cnthit_wo_neighbor++;
-			}
-			else{
-				$cnthit_with_neighbor++;
-			}
-		}
-		$r .= join("\t", @{$A})."\n";
-	}
-}
-
-print "\n! stats for the neighboring flanking seq alignment\n";
-print "! [$cnthit_with_neighbor] with 20-5 kb (probably within synteny)\n";
-#print "! [$cnthit_wo_neighbor] with 1 kb\n\n";
-
-$log_stat .= "\nalignment comfirmed for the neighboring flanking seq\n";
-$log_stat .= "20-5 kb\t$cnthit_with_neighbor\t*within synteny\n";
-$log_stat .= "1 kb\t$cnthit_wo_neighbor\t*may be translocated\n";
-
-if($r){
-	open(my $rfh, ">", $rfile_final);
-	print $rfh $r;
-	close $rfh;
-	print "! output [$rfile_final]\n";
-}
-if($orf_fasta){
-	open(my $rfh, ">", $rorf_final);
-	print $rfh $orf_fasta;
-	close $rfh;
-	print "! output [$rorf_final]\n";
-}
-if($orf_gff){
-	open(my $rfh, ">", $rgff_final);
-	print $rfh $orf_gff;
-	close $rfh;
-	print "! output [$rgff_final]\n";
-}
-if($log_stat){
-	open(my $rfh, ">", $log_final);
-	print $rfh $log_stat;
-	close $rfh;
-	print "! output [$log_final]\n";
-}
-
-}
-
-
-#-------------------------------------------------------------------------------
-sub CollectPrevResult{
-my $file = shift;
-
-my $hash = {};
-if(-e $file){
-	open(my $fh, "<", $file);
-	my $cnt = 0;
-	while(my $line = <$fh>){
-		$line =~ s/\n//;
-		$line =~ s/\r//;
-		
-		unless($line){
-			next;
-		}
-		elsif($line =~ /directory/ && $line =~ /dbfasta/){
-			next;
-		}
-		
-		my @A = split(/\t/, $line);
-		my $numA = @A;
-		if($A[22] && $A[22] !~ /missing border/ && ! $hash->{$A[23]}{P} && $numA > 25){
-			if($A[25] eq '0'){
-				$A[25] = "-";
-			}
-			if($A[39] && $A[39] =~ /\d/ && $A[39] !~ /\D/){
-				if($A[22] =~ /present/ || $A[22] =~ /insert/){
-					if($A[39] eq '20000'){
-						if($A[22] !~ /collapse/ && $A[22] !~ /partly/ && $A[22] !~ /insert/){
-							if($A[34] && $A[34] ne '0' && $A[34] ne '.' && $A[34] ne '-'){
-								$hash->{$A[23]}{P} = join("\t", @A);
-								$hash->{$A[23]}{i} = $A[39];
-							}
-							else{
-								$hash->{$A[23]}{P2} = join("\t", @A);
-								$hash->{$A[23]}{i} = $A[39];
-							}
-						}
-	#					elsif($A[22] =~ /insertion/){
-	#						if($A[22] =~ /2kb/ || $A[22] =~ /1kb/ || $A[22] =~ /500bp/){
-	#							$hash->{$A[23]}{P1} = join("\t", @A);
-	#							$hash->{$A[23]}{i} = $initspan;
-	#						}
-	#					}
-	#					else{
-	#						if(! $hash->{$A[23]}{P3}){
-	#							$hash->{$A[23]}{P3} = join("\t", @A);
-	#							$hash->{$A[23]}{i} = $initspan;
-	#						}
-	#					}
-					}
-					else{
-						if($A[22] !~ /collapse/ && $A[22] !~ /partly/ && $A[22] !~ /insert/){
-							if($A[34] && $A[34] ne '0' && $A[34] ne '.' && $A[34] ne '-'){
-								$hash->{$A[23]}{P} = join("\t", @A);
-								$hash->{$A[23]}{i} = $A[39];
-							}
-							else{
-								$hash->{$A[23]}{P0} = join("\t", @A);
-								$hash->{$A[23]}{i} = $A[39];
-							}
-						}
-						else{
-							if(! $hash->{$A[23]}{P1}){
-								$hash->{$A[23]}{P1} = join("\t", @A);
-								$hash->{$A[23]}{i} = $A[39];
-							}
-						}
-					}
-				}
-				elsif($A[22] =~ /absent/){
-					$hash->{$A[23]}{A} = join("\t", @A);
-					$hash->{$A[23]}{i} = $A[39];
-				}
-				else{
-					$hash->{$A[23]}{A} = join("\t", @A);
-					$hash->{$A[23]}{i} = $A[39];
-				}
-			}
-		}
-		$cnt++;
-	}
-	close $fh;
-}
-else{
-	print "! skip [$file]...\n";
-}
-
-return $hash;
-}
-
-
-#-------------------------------------------------------------------------------
-sub CollectResult{
-my $file = shift;
-my $hash = shift;
-my $initspan = shift;
-my $j = shift;
-my $orf_fasta = shift;
-my $rfile_gff = shift;
-my $qpref = shift;
-my $lowth = shift;
-my $upth = shift;
-
-my $horf = {};
-if(-e $orf_fasta){
-#	print " reading [$orf_fasta]...\n";
-	open(my $fh, "<", $orf_fasta);
-	my $ID = "";
-	my $seq = "";
-	my $cnt = 0;
-	my $seg = 1000;
-	my $add = $seg;
-	my $msw = 0;
-	my $rfasta = "";
-	my $nrseq = {};
-	while(my $line = <$fh>){
-		$line =~ s/\n//;
-		$line =~ s/\r//;
-		
-		if($line =~ /\>/){
-			if($seq){
-				my $tmp_qpref = $qpref."_";
-				my $gid = $ID;
-				$gid =~ s/$tmp_qpref//;
-				$gid =~ s/homolog_//;
-				
-				if($gid =~ /_/){
-					my @tmp = split(/_/, $gid);
-					$gid = $tmp[0];
-				}
-				if($gid =~ /\.t/){
-					my @tmp = split(/\.t/, $gid);
-					if($tmp[1] && $tmp[1] =~ /\d/ && $tmp[1] !~ /\D/){
-						$gid = $tmp[0];
-					}
-				}
-				
-				unless($nrseq->{$ID}){
-					$horf->{$gid}{num} += 1;
-					$horf->{$gid}{fasta} .= ">".$ID."\n".$seq."\n";
-					$rfasta .= ">".$ID."\n".$seq."\n";
-					$nrseq->{$ID} = 1;
-				}
-			}
-			
-			$ID = $line;
-			$ID =~ s/\>//;
-			if($ID =~ /_nuclear_nuclear/){
-				$msw = 1;
-				my @tmp = split(/_nuclear/, $ID);
-				my @RID;
-				foreach my $str (@tmp){
-					if($str){
-						push(@RID, $str);
-					}
-				}
-				$ID = join("_nuclear", @RID);
-			}
-			$seq = "";
-			$cnt++;
-		}
-		else{
-			$line =~ s/\.//g;
-			if($line){
-				$seq .= $line;
-			}
-		}
-	}
-	close $fh;
-	
-	if($seq){
-		my $tmp_qpref = $qpref."_";
-		my $gid = $ID;
-		$gid =~ s/$tmp_qpref//;
-		$gid =~ s/homolog_//;
-		
-		if($gid =~ /_/){
-			my @tmp = split(/_/, $gid);
-			$gid = $tmp[0];
-		}
-		if($gid =~ /\.t/){
-			my @tmp = split(/\.t/, $gid);
-			if($tmp[1] && $tmp[1] =~ /\d/ && $tmp[1] !~ /\D/){
-				$gid = $tmp[0];
-			}
-		}
-		
-		unless($nrseq->{$ID}){
-			$horf->{$gid}{num} += 1;
-			$horf->{$gid}{fasta} .= ">".$ID."\n".$seq."\n";
-			$rfasta .= ">".$ID."\n".$seq."\n";
-			$nrseq->{$ID} = 1;
-		}
-	}
-	
-	if($rfasta && $msw eq '1'){
-		open(my $rfh, ">", $orf_fasta);
-		print $rfh $rfasta;
-		close $rfh;
-		print " [$orf_fasta] ID fixed\n";
-	}
-}
-
-my $hgff = {};
-my $t2g = {};
-my $g2t = {};
-if(-e $rfile_gff){
-#	print " reading [$rfile_gff]...\n";
-	open(my $fh, "<", $rfile_gff);
-	while(my $line = <$fh>){
-		$line =~ s/\n//;
-		$line =~ s/\r//;
-		
-		if($line && $line !~ /\#\#/){
-			my @A = split(/\t/, $line);
-			if(! $A[2] || ! $A[8]){
-				next;
-			}
-			
-			my @tag = split(/\;/, $A[8]);
-			my $gid;
-			my $tid;
-			
-			if($A[2] eq 'gene'){
-				foreach my $val (@tag){
-					if($val =~ /ID\=/){
-						$gid = $val;
-						$gid =~ s/ID\=//;
-						last;
-					}
-				}
-				
-				my $tmp_qpref = $qpref."_";
-				my $gidx = $gid;
-				$gidx =~ s/$tmp_qpref//;
-				$gidx =~ s/homolog_//;
-				
-				if($gidx =~ /_/){
-					my @tmp = split(/_/, $gidx);
-					$gidx = $tmp[0];
-				}
-				if($gidx =~ /\.t/){
-					my @tmp = split(/\.t/, $gidx);
-					if($tmp[1] && $tmp[1] =~ /\d/ && $tmp[1] !~ /\D/){
-						$gidx = $tmp[0];
-					}
-				}
-				
-				$hgff->{$gidx}{gene} = $line."\n";
-			}
-			elsif($A[2] eq 'mRNA' || $A[2] eq 'transcript'){
-				foreach my $val (@tag){
-					if($val =~ /ID\=/){
-						$tid = $val;
-						$tid =~ s/ID\=//;
-					}
-					if($val =~ /Parent\=/){
-						$gid = $val;
-						$gid =~ s/Parent\=//;
-					}
-					if($tid && $gid){
-						last;
-					}
-				}
-				
-				my $tmp_qpref = $qpref."_";
-				my $gidx = $gid;
-				$gidx =~ s/$tmp_qpref//;
-				$gidx =~ s/homolog_//;
-				
-				if($gidx =~ /_/){
-					my @tmp = split(/_/, $gidx);
-					$gidx = $tmp[0];
-				}
-				if($gidx =~ /\.t/){
-					my @tmp = split(/\.t/, $gidx);
-					if($tmp[1] && $tmp[1] =~ /\d/ && $tmp[1] !~ /\D/){
-						$gidx = $tmp[0];
-					}
-				}
-				
-				$t2g->{$tid} = $gidx;
-				$g2t->{$gidx} .= $tid."\n";
-				$hgff->{$gidx}{transcript}{$tid} = $line."\n";
-			}
-			else{
-				foreach my $val (@tag){
-					if($val =~ /Parent\=/){
-						$tid = $val;
-						$tid =~ s/Parent\=//;
-						last;
-					}
-				}
-				if(defined $tid){
-					my $gidx = $t2g->{$tid};
-					$hgff->{$gidx}{CDSexon}{$tid} .= $line."\n";
-				}
-			}
-		}
-	}
-	close $fh;
-}
-
-if(-e $file){
-	open(my $fh, "<", $file);
-	my $cnt = 0;
-	while(my $line = <$fh>){
-		$line =~ s/\n//;
-		$line =~ s/\r//;
-		
-		unless($line){
-			next;
-		}
-		elsif($line =~ /directory/ && $line =~ /dbfasta/){
-			next;
-		}
-		
-		my @A = split(/\t/, $line);
-		my $numA = @A;
-		if($A[22] && ! $hash->{$A[23]}{P} && $numA > 25){
-			if($A[25] eq '0'){
-				$A[25] = "-";
-			}
-			if(defined $A[22]){
-				my $null_gff = 0;
-				if($horf->{$A[23]}{fasta}){
-					if(! $hgff->{$A[23]}{gene} || ! $hgff->{$A[23]}{transcript}){
-#						print " - found fasta but missing Gff for [$A[23]]...\n";
-						$null_gff = 1;
-						$hash->{missing_gff} += 1;
-					}
-					else{
-						$hash->{with_gff} += 1;
-					}
-				}
-				
-				if($j == 0){
-					if($A[22] =~ /present/ || $A[22] =~ /insert/){
-						my $promoterutr_judge = 0;
-	#					my $lowth = 0.95;
-	#					my $upth = 1.05;
-						
-						if(defined $A[25] && $A[25] =~ /\;/){
-							# ratio_hit; ratio_span; rev_ratio_span; P2Gdist; span_pos0; span_pos1
-							my @tmpA = split(/\;/, $A[25]);
-							if($tmpA[1] && $tmpA[2] && $tmpA[1] ne 'null' && $tmpA[2] ne 'null'){
-								if($lowth <= $tmpA[1] && $lowth <= $tmpA[2] && $tmpA[1] <= $upth && $tmpA[2] <= $upth){
-									$promoterutr_judge++;
-								}
-							}
-						}
-						if(defined $A[27] && $A[27] =~ /\;/){
-							# ratio_hit; ratio_span; rev_ratio_span; P2Gdist; span_pos0; span_pos1
-							my @tmpA = split(/\;/, $A[27]);
-							if($tmpA[1] && $tmpA[2] && $tmpA[1] ne 'null' && $tmpA[2] ne 'null'){
-								if($lowth <= $tmpA[1] && $lowth <= $tmpA[2] && $tmpA[1] <= $upth && $tmpA[2] <= $upth){
-									$promoterutr_judge++;
-								}
-							}
-						}
-						
-	#					if($A[22] !~ /collapse/ && $A[22] !~ /partly/ && $A[22] !~ /insert/ && $A[22] !~ /missing border/ && $A[22] !~ /but not n-BDBH/ && $promoterutr_judge == 2){
-						if($A[22] !~ /collapse/ && $A[22] !~ /partly/ && $A[22] !~ /insert/ && $A[22] !~ /missing border/ && $promoterutr_judge == 2){
-							if($A[34] && $A[34] ne '0' && $A[34] ne '.' && $A[34] ne '-'){
-								$hash->{$A[23]}{P} = join("\t", @A);
-								$hash->{$A[23]}{i} = $initspan;
-								
-								if($horf->{$A[23]}{fasta}){
-									$hash->{$A[23]}{orf} = $horf->{$A[23]}{fasta};
-									if($null_gff == 0){
-										$hash->{$A[23]}{pgff} = $hgff->{$A[23]}{gene};
-										
-										my @TID = split(/\n/, $g2t->{$A[23]});
-										foreach my $tid (@TID){
-											$hash->{$A[23]}{pgff} .= $hgff->{$A[23]}{transcript}{$tid}.$hgff->{$A[23]}{CDSexon}{$tid};
-										}
-									}
-								}
-							}
-							else{
-								$hash->{$A[23]}{P2} = join("\t", @A);
-								$hash->{$A[23]}{i} = $initspan;
-								
-								if($horf->{$A[23]}{fasta}){
-									$hash->{$A[23]}{orf} = $horf->{$A[23]}{fasta};
-									if($null_gff == 0){
-										$hash->{$A[23]}{pgff} = $hgff->{$A[23]}{gene};
-										
-										my @TID = split(/\n/, $g2t->{$A[23]});
-										foreach my $tid (@TID){
-											$hash->{$A[23]}{pgff} .= $hgff->{$A[23]}{transcript}{$tid}.$hgff->{$A[23]}{CDSexon}{$tid};
-										}
-									}
-								}
-							}
-						}
-					}
-				}
-				else{		# if($j > 0){
-					#print " $j | $A[23] | $A[22] | $A[21]\n";
-					if($A[22] !~ /collapse/ && $A[22] !~ /partly/ && $A[22] !~ /insert/ && $A[22] !~ /missing border/ && $A[22] !~ /but not n-BDBH/){
-						if($A[34] && $A[34] ne '0' && $A[34] ne '.' && $A[34] ne '-'){
-							$hash->{$A[23]}{P} = join("\t", @A);
-							$hash->{$A[23]}{i} = $initspan;
-							
-							if($horf->{$A[23]}{fasta}){
-								$hash->{$A[23]}{orf} = $horf->{$A[23]}{fasta};
-								if($null_gff == 0){
-									$hash->{$A[23]}{pgff} = $hgff->{$A[23]}{gene};
-									
-									my @TID = split(/\n/, $g2t->{$A[23]});
-									foreach my $tid (@TID){
-										$hash->{$A[23]}{pgff} .= $hgff->{$A[23]}{transcript}{$tid}.$hgff->{$A[23]}{CDSexon}{$tid};
-									}
-								}
-							}
-						}
-						else{
-							$hash->{$A[23]}{P0} = join("\t", @A);
-							$hash->{$A[23]}{i} = $initspan;
-							
-							if($horf->{$A[23]}{fasta}){
-								$hash->{$A[23]}{orf} = $horf->{$A[23]}{fasta};
-								if($null_gff == 0){
-									$hash->{$A[23]}{pgff} = $hgff->{$A[23]}{gene};
-									
-									my @TID = split(/\n/, $g2t->{$A[23]});
-									foreach my $tid (@TID){
-										$hash->{$A[23]}{pgff} .= $hgff->{$A[23]}{transcript}{$tid}.$hgff->{$A[23]}{CDSexon}{$tid};
-									}
-								}
-							}
-						}
-					}
-					else{
-						if($j == 1){
-							my $judge_record = "false";
-							if(! $hash->{$A[23]}{P1}){
-								$judge_record = "true";
-							}
-							else{
-								my @PrevA = split(/\t/, $hash->{$A[23]}{P1});
-								if(defined $PrevA[21] && $PrevA[21] =~ /\d/ && defined $A[21] && $A[21] =~ /\d/){
-									if($A[21] > $PrevA[21]){
-										$judge_record = "true";
-										$hash->{$A[23]}{orf} = "";
-										$hash->{$A[23]}{pgff} = "";
-									}
-								}
-							}
-							
-							if($judge_record eq 'true'){
-								$hash->{$A[23]}{P1} = join("\t", @A);
-								$hash->{$A[23]}{i} = $initspan;
-								
-								if($horf->{$A[23]}{fasta}){
-									$hash->{$A[23]}{orf} = $horf->{$A[23]}{fasta};
-									if($null_gff == 0){
-										$hash->{$A[23]}{pgff} = $hgff->{$A[23]}{gene};
-										
-										my @TID = split(/\n/, $g2t->{$A[23]});
-										foreach my $tid (@TID){
-											$hash->{$A[23]}{pgff} .= $hgff->{$A[23]}{transcript}{$tid}.$hgff->{$A[23]}{CDSexon}{$tid};
-										}
-									}
-								}
-							}
-						}
-						else{
-							my $judge_record = "false";
-							if(! $hash->{$A[23]}{P1}){
-								$judge_record = "true";
-							}
-							else{
-								my @PrevA = split(/\t/, $hash->{$A[23]}{P1});
-								
-								if($PrevA[22] =~ /insert/){
-#									if($A[23] eq 'GlymaJER.02G003865.1'){
-#										print " $A[23] | $PrevA[22] | $A[22]\n";
-#									}
-									
-									if($A[22] =~ /present/ || $A[22] =~ /insert/){
-#										if($PrevA[22] =~ /but not n-BDBH/){
-										if($A[22] !~ /but not n-BDBH/){
-											if(defined $PrevA[21] && $PrevA[21] =~ /\d/ && defined $A[21] && $A[21] =~ /\d/){
-												if($A[21] > $PrevA[21]){
-													$judge_record = "true";
-													$hash->{$A[23]}{orf} = "";
-													$hash->{$A[23]}{pgff} = "";
-												}
-											}
-										}
-#										elsif($A[22] !~ /but not n-BDBH/){
-#											if(defined $PrevA[21] && $PrevA[21] =~ /\d/ && defined $A[21] && $A[21] =~ /\d/){
-#												if($A[21] > $PrevA[21]){
-#													$judge_record = "true";
-#													$hash->{$A[23]}{orf} = "";
-#													$hash->{$A[23]}{pgff} = "";
-#												}
-#											}
-#										}
-									}
-								}
-								elsif($PrevA[22] =~ /collapse/ || $PrevA[22] =~ /partly/){
-									if($A[22] =~ /present/){
-#										if($PrevA[22] =~ /but not n-BDBH/){
-										if($A[22] !~ /but not n-BDBH/){
-											if(defined $PrevA[21] && $PrevA[21] =~ /\d/ && defined $A[21] && $A[21] =~ /\d/){
-												if($A[21] > $PrevA[21]){
-													$judge_record = "true";
-													$hash->{$A[23]}{orf} = "";
-													$hash->{$A[23]}{pgff} = "";
-												}
-											}
-										}
-#										elsif($A[22] !~ /but not n-BDBH/){
-#											if(defined $PrevA[21] && $PrevA[21] =~ /\d/ && defined $A[21] && $A[21] =~ /\d/){
-#												if($A[21] > $PrevA[21]){
-#													$judge_record = "true";
-#													$hash->{$A[23]}{orf} = "";
-#													$hash->{$A[23]}{pgff} = "";
-#												}
-#											}
-#										}
-									}
-								}
-								elsif($PrevA[22] =~ /missing border/){
-#									if($A[23] eq 'GlymaJER.01G000135.1'){
-#										print " $A[23] | $PrevA[22] | $A[22]\n";
-#									}
-									
-									if($A[22] =~ /present/ || $A[22] =~ /insert/){
-										if($A[22] !~ /but not n-BDBH/){
-											$judge_record = "true";
-											$hash->{$A[23]}{orf} = "";
-											$hash->{$A[23]}{pgff} = "";
-										}
-									}
-								}
-								else{
-									if($A[22] eq 'present but not n-BDBH' && $PrevA[22] eq 'present but not n-BDBH'){
-										$judge_record = "false";
-									}
-									elsif($A[22] =~ /present/){
-										if($PrevA[22] =~ /but not n-BDBH/){
-											if(defined $PrevA[21] && $PrevA[21] =~ /\d/ && defined $A[21] && $A[21] =~ /\d/){
-												if($A[21] > $PrevA[21]){
-													$judge_record = "true";
-													$hash->{$A[23]}{orf} = "";
-													$hash->{$A[23]}{pgff} = "";
-												}
-											}
-										}
-										elsif($A[22] !~ /but not n-BDBH/){
-											if(defined $PrevA[21] && $PrevA[21] =~ /\d/ && defined $A[21] && $A[21] =~ /\d/){
-												if($A[21] > $PrevA[21]){
-													$judge_record = "true";
-													$hash->{$A[23]}{orf} = "";
-													$hash->{$A[23]}{pgff} = "";
-												}
-											}
-										}
-									}
-								}
-							}
-							
-							if($judge_record eq 'true'){
-								$hash->{$A[23]}{P1} = join("\t", @A);
-								$hash->{$A[23]}{i} = $initspan;
-								
-								if($horf->{$A[23]}{fasta}){
-									$hash->{$A[23]}{orf} = $horf->{$A[23]}{fasta};
-									if($null_gff == 0){
-										$hash->{$A[23]}{pgff} = $hgff->{$A[23]}{gene};
-										
-										my @TID = split(/\n/, $g2t->{$A[23]});
-										foreach my $tid (@TID){
-											$hash->{$A[23]}{pgff} .= $hgff->{$A[23]}{transcript}{$tid}.$hgff->{$A[23]}{CDSexon}{$tid};
-										}
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-			elsif($A[22] =~ /absent/){
-				$hash->{$A[23]}{A} = join("\t", @A);
-				$hash->{$A[23]}{i} = $initspan;
-			}
-			else{
-				$hash->{$A[23]}{A} = join("\t", @A);
-				$hash->{$A[23]}{i} = $initspan;
-			}
-		}
-		$cnt++;
-	}
-	close $fh;
-}
-
-return $hash;
-}
-
-
-#------------------------------------------------------------------------
-sub Open_falist{
-my $file = shift;
-my $wpath = shift;
-
-print "\n! reading query fasta list [$file]...\n";
-open(my $fh, "<", $file) or die;
-my $status = "-";
-my $hash = {};
-while(my $line = <$fh>){
-	$line =~ s/\n//;
-	$line =~ s/\r//;
-
-#	fasta	psl
-#	Gmax_508_v4.0.fasta
-#	Gmax_Enrei_pseudomol_v3.24.fasta
-	
-	if(! $line || $line =~ /\#/){
-		next;
-	}
-	
-	my @A;
-	if($line =~ /,/){
-		@A = split(/,/, $line);
-	}
-	elsif($line =~ /\t/){
-		@A = split(/\t/, $line);
-	}
-	else{
-		@A = split(/\s/, $line);
-	}
-	
-	my $info = "";
-	my $qfasta = "";
-	if($A[0] && $A[0] =~ /\.fa/i){
-		my $fpath = $A[0];
-		my @tmp = split(/\//, $fpath);
-		my $ntmp = @tmp;
-		my $fname = $tmp[$ntmp - 1];
-		
-		if(-e $fpath){
-			$hash->{$fname}{fasta} = $fpath;
-		}
-		else{
-			if($fpath =~ /\.\//){
-				$fpath =~ s/\.\///;
-				$fpath = $wpath."/".$fpath;
-			}
-			else{
-				$fpath = $wpath."/".$fpath;
-			}
-			if(-e $fpath){
-				$hash->{$fname}{fasta} = $fpath;
-			}
-		}
-		
-		if(! $hash->{$fname}{fasta}){
-			print "! missing [$fpath]...\n";
-			$status = "missing";
-			last;
-		}
-		else{
-			$info .= " - [$fname] <fasta>";
-			$qfasta = $fname;
-			if(! -e $fname){
-				system("ln -s $fpath $fname");
-			}
-		}
-	}
-	else{
-		next;
-	}
-	
-	print "$info\n";
-}
-close $fh;
-
-return ($hash, $status);
-}
-
-
-#------------------------------------------------------------------------
-sub Read_qgenelist{
-my $qgene_list = shift;
-my $gff3 = shift;
-
-print "! reading gene ID list [$qgene_list]...\n";
-open(my $qfh, "<", $qgene_list) or die;
-my $hash = {};
-while(my $line = <$qfh>){
-	$line =~ s/\n//;
-	$line =~ s/\r//;
-	
-	unless($line){
-#		print "! missing line\n";
-		next;
-	}
-	elsif($line =~ /gid,chr,pos0/){
-		next;
-	}
-	else{
-		my @Char = split(//, $line);
-		if($Char[0] =~ /\#/){
-			next;
-		}
-	}
-	
-	my @A;
-	my $qid;
-	if($line =~ /\t/){
-		@A = split(/\t/, $line);
-		$qid = $A[0];
-	}
-	elsif($line =~ /,/){
-		@A = split(/,/, $line);
-		$qid = $A[0];
-	}
-	else{
-		$qid = $line;
-	}
-	
-	if($qid){
-		$hash->{$qid} = 1;
-	}
-}
-close $qfh;
-
-print "! reading Gff [$gff3]...\n";
-open(my $fh, "<", $gff3) or die;
-while(my $line = <$fh>){
-	$line =~ s/\n//;
-	$line =~ s/\r//;
-	
-	unless($line){
-#		print "! missing line\n";
-		next;
-	}
-	else{
-		my @Char = split(//, $line);
-		if($Char[0] =~ /\#/){
-			next;
-		}
-	}
-	
-	my @A = split(/\t/, $line);
-	my @tag = split(/\;/, $A[8]);
-	
-	if($A[2] eq 'gene'){
-		my $gid;
-		foreach my $val (@tag){
-			if($val =~ /ID\=/){
-				$gid = $val;
-				$gid =~ s/ID\=//;
-				last;
-			}
-		}
-		
-		if($hash->{$gid}){
-			$hash->{$gid} = $gid.",".$A[0].",".$A[3].",".$A[4].",".$A[6];
-			print " - [$gid] <OK>\n";
-		}
-	}
-}
-close $fh;
-
-return $hash;
-}
-
-
-#------------------------------------------------------------------------
-sub Open_gff2{
-my $gff3 = shift;
-
-print "! reading Gff [$gff3]...\n";
-open(my $fh, "<", $gff3) or die;
-my $g2t = {};
-my $t2g = {};
-my $hash = {};
-my @GID;
-my $gcnt = 0;
-my @L;
-while(my $line = <$fh>){
-	$line =~ s/\n//;
-	$line =~ s/\r//;
-	
-	unless($line){
-#		print "! missing line\n";
-		next;
-	}
-	else{
-		my @Char = split(//, $line);
-		if($Char[0] =~ /\#/){
-			next;
-		}
-	}
-	
-	my @A = split(/\t/, $line);
-	my @tag = split(/\;/, $A[8]);
-	
-	if($A[2] eq 'gene'){
-		my $gid;
-		foreach my $val (@tag){
-			if($val =~ /ID\=/){
-				$gid = $val;
-				$gid =~ s/ID\=//;
-				last;
-			}
-		}
-		$gcnt++;
-		
-		push(@GID, $gid);
-		
-		$hash->{$gid}{data} = $gid.",".$A[0].",".$A[3].",".$A[4].",".$A[6];
-	}
-	elsif($A[2] eq 'transcript' || $A[2] eq 'mRNA' || $A[2] eq 'tRNA' || $A[2] eq 'snoRNA' || $A[2] eq 'rRNA' || $A[2] eq 'SRP_RNA' || $A[2] eq 'snRNA' || $A[2] eq 'microRNA'){
-		my $tid;
-		my $gid;
-		foreach my $val (@tag){
-			if($val =~ /ID\=/){
-				$tid = $val;
-				$tid =~ s/ID\=//;
-			}
-			elsif($val =~ /Parent\=/){
-				$gid = $val;
-				$gid =~ s/Parent\=//;
-			}
-			if($tid && $gid){
-				last;
-			}
-		}
-		
-		$g2t->{$gid} .= $tid."\n";
-		$t2g->{$tid} = $gid;
-		$hash->{$gid}{num_variant} += 1;
-	}
-	
-	push(@L, $line);
-}
-close $fh;
-
-foreach my $line (@L){
-	my @A = split(/\t/, $line);
-	my @tag = split(/\;/, $A[8]);
-	
-#	elsif($A[2] eq 'exon' || $A[2] eq 'CDS' || $A[2] eq 'start_codon' || $A[2] eq 'stop_codon'){
-	if($A[2] eq 'CDS'){
-		my $tid;
-		foreach my $val (@tag){
-			if($val =~ /Parent\=/){
-				$tid = $val;
-				$tid =~ s/Parent\=//;
-			}
-		}
-		
-		my @tmp = split(/,/, $tid);
-		if($tid =~ /AT/){
-			$tid = $tmp[0];
-		}
-		
-		unless($t2g->{$tid}){
-			print "! missing gid for [$tid] [$gff3]\n";
-			sleep(1);
-		}
-		
-		my $gid = $t2g->{$tid};
-		$hash->{$gid}{num_CDS} += 1;
-	}
-}
-
-print "  [$gcnt] genes\n";
-
-my $r = "gid,chr,pos0,pos1,strand,num_variant,total_num_CDS\n";
-my $numpc = 0;
-my $numnc = 0;
-my $numpc_tr = 0;
-my $hcnt = {};
-foreach my $gid (@GID){
-	unless($hash->{$gid}{num_variant}){
-		$hash->{$gid}{num_variant} = 0;
-	}
-	unless($hash->{$gid}{num_CDS}){
-		$hash->{$gid}{num_CDS} = 0;
-		$numnc++;
-	}
-	else{
-		$numpc++;
-		$numpc_tr += $hash->{$gid}{num_variant};
-	}
-	
-	my $tmp = $hash->{$gid}{data}.",".$hash->{$gid}{num_variant}.",".$hash->{$gid}{num_CDS};
-	my @B = split(/,/, $tmp);
-	$hcnt->{$B[1]} += 1;
-	$r .= $tmp."\n";
-}
-
-print "  [$numpc] protein-coding, [$numpc_tr] transcripts\n";
-print "  [$numnc] non-coding\n";
-
-my $alias_info = "alias\tID\n";
-my @TID = keys(%{$t2g});
-@TID = sort {$a cmp $b} @TID;
-
-my $halias = {};
-foreach my $tid (@TID){
-	unless($halias->{$tid}){
-		$alias_info .= "$tid\t$t2g->{$tid}\n";
-		$halias->{$tid} = 1;
-	}
-}
-
-my $rh = {};
-$rh->{g2t} = $g2t;
-$rh->{t2g} = $t2g;
-$rh->{t2g_alias} = $alias_info;
-$rh->{GID} = \@GID;
-$rh->{gid_txt} = join("\n", @GID);
-$rh->{ghash} = $hash;
-
-return $rh;
-}
-
-
-#-------------------------------------------------------------------------------
-sub CollectPrevJudge_v3{
-my $file = shift;
-my $hash = shift;
-my $i = shift;
-my $j = shift;
-my $gff3 = shift;
-my $hbinpath = shift;
-my $refgenome = shift;
-my $dbfasta = shift;
-my $status = shift;
-my $lowth = shift;
-my $upth = shift;
-
-if(-e $file){
-	print "! reading previous result [$file]...\n";
-	open(my $fh, "<", $file);
-	my @L;
-	my $cnt = 0;
-	my $prev_ver = "false";		# result generated with version 1.01
-	while(my $line = <$fh>){
-		$line =~ s/\n//;
-		$line =~ s/\r//;
-		
-		unless($line){
-			next;
-		}
-		elsif($cnt == 0){
-			my @A = split(/\t/, $line);
-			my $numA = @A;
-			
-			if($numA < 39 && $line !~ /db protein length/){		# lacking the 'db protein length' column in the ver1.01
-				print "! num columns=[$numA], this is generated with ver1.01\n";
-				$prev_ver = "true";
-			}
-		}
-		push(@L, $line);
-		$cnt++;
-	}
-	close $fh;
-	
-	$cnt = 0;
-	if($status eq 'current' && $prev_ver eq 'true'){
-		print "! adding 'db protein length' column to [$file]...\n";
-		
-		my $dbprotein = $refgenome."_protein.fasta";
-		my $hdbprot = {};
-		unless(-e $dbprotein){
-			my $cmd3 = "$hbinpath->{gffread} $gff3 -g $dbfasta -y $dbprotein";
-			if(system($cmd3) != 0){
-				print "! gffread failed...\n";
-				die;
-			}
-		}
-		if(-e $dbprotein){
-			open(my $fh, "<", $dbprotein) or die;
-			my $cnt_prot = 0;
-			my $ID;
-			my $seq;
-			while(my $line = <$fh>){
-				$line =~ s/\n//;
-				$line =~ s/\r//;
-				my @A = split(/\t/, $line);
-				if($line =~ /\>/){
-					unless($cnt_prot == 0){
-						if($hdbprot->{$ID}){
-							print "! duplicated seq ID : [$ID]\n";
-						}
-						
-						my $len = length($seq);
-						$hdbprot->{$ID}{seq} = $seq;
-						$hdbprot->{$ID}{len} = $len;
-					}
-					
-					$ID = $line;
-					$ID =~ s/\>//;
-					my @tmp = split(/\s/, $ID);
-					$ID = $tmp[0];
-					$seq = "";
-					$cnt_prot++;
-				}
-				else{
-					$line =~ s/\.//g;
-					if($line){
-						$seq .= $line;
-					}
-				}
-			}
-			close $fh;
-
-			if($seq){
-				if($hdbprot->{$ID}){
-					print "! duplicated seq ID : [$ID]\n";
-				}
-				
-				my $len = length($seq);
-				$hdbprot->{$ID}{seq} = $seq;
-				$hdbprot->{$ID}{len} = $len;
-			}
-		}
-		else{
-			print "! missing [$dbprotein]...\n";
-			die;
-		}
-		
-		my $g2t = {};
-		my $t2g = {};
-		if($gff3){
-			open(my $fh, "<", $gff3) or die;
-			while(my $line = <$fh>){
-				$line =~ s/\n//;
-				$line =~ s/\r//;
-				
-				if($line =~ /\#/){
-					next;
-				}
-				
-				my @A = split(/\t/, $line);
-				unless($line){
-			#		print "! missing line\n";
-					next;
-				}
-				
-				my @tag = split(/\;/, $A[8]);
-				
-				if($A[2] eq 'gene'){
-					my $gid;
-					foreach my $val (@tag){
-						if($val =~ /ID\=/){
-							$gid = $val;
-							$gid =~ s/ID\=//;
-							last;
-						}
-					}
-				}
-				elsif($A[2] eq 'transcript' || $A[2] eq 'mRNA' || $A[2] eq 'tRNA' || $A[2] eq 'snoRNA' || $A[2] eq 'rRNA' || $A[2] eq 'SRP_RNA' || $A[2] eq 'snRNA' || $A[2] eq 'microRNA'){
-					my $tid;
-					my $gid;
-					foreach my $val (@tag){
-						if($val =~ /ID\=/){
-							$tid = $val;
-							$tid =~ s/ID\=//;
-						}
-						elsif($val =~ /Parent\=/){
-							$gid = $val;
-							$gid =~ s/Parent\=//;
-						}
-					}
-					$g2t->{$gid} .= $tid."\n";
-					$t2g->{$tid} = $gid;
-				}
-			}
-			close $fh;
-		}
-		
-		my $revl = "";
-		my $cnt_update = 0;
-		foreach my $line (@L){
-			my @A = split(/\t/, $line);
-			my $numA = @A;
-			
-			if($line =~ /directory/ && $line =~ /dbfasta/){
-				my @H;
-				for(my $i = 0; $i <= 32; $i++){
-					push(@H, $A[$i]);
-				}
-				push(@H, "db protein length");
-				
-				for(my $i = 33; $i < $numA; $i++){
-					push(@H, $A[$i]);
-				}
-				$revl .= join("\t", @H)."\n";
-			}
-			else{
-				my @revD;
-				for(my $i = 0; $i <= 32; $i++){
-					push(@revD, $A[$i]);
-				}
-				
-				my $gid = $A[23];
-				my $eachdbprotlen;
-				if($g2t->{$gid}){
-					my @TID = split(/\n/, $g2t->{$gid});
-					foreach my $tid (@TID){
-						if($hdbprot->{$tid}{len}){
-							$eachdbprotlen .= $hdbprot->{$tid}{len}.",";
-						}
-					}
-				}
-				if($eachdbprotlen){
-					push(@revD, $eachdbprotlen);
-					$cnt_update++;
-				}
-				else{
-					push(@revD, "-");
-				}
-				
-				for(my $i = 33; $i < $numA; $i++){
-					push(@revD, $A[$i]);
-				}
-				$revl .= join("\t", @revD)."\n";
-				
-				if($i == 0 || $j == 0){
-					if($A[22] =~ /present/ && $A[22] !~ /collapsed/ && $A[22] !~ /partly/ && $A[19] ne '0'){
-						if($A[38] && $A[38] ne '-' && $A[38] ne '.' && $A[38] =~ /\d/){				# if unable to predict protein then analyze again
-							$hash->{$A[23]} = 1;
-						}
-					}
-				}
-				else{
-					if($A[22] =~ /present/){
-						$hash->{$A[23]} = 1;
-					}
-				}
-			}
-			$cnt++;
-		}
-		
-		print "! [$cnt_update] updated\n";
-		
-		if($revl){
-			my $bkup = $file.".prev";
-			unless(-e $bkup){
-				system("mv $file $bkup");
-			}
-			else{
-				system("rm $file");
-			}
-			
-			open(my $rfh, ">", $file);
-			print $rfh $revl;
-			close $rfh;
-		}
-	}
-	elsif($status eq 'current' && $prev_ver eq 'false'){
-		foreach my $line (@L){
-			if($line =~ /directory/ && $line =~ /dbfasta/){
-				next;
-			}
-			
-			my @A = split(/\t/, $line);
-			if($j == 0){
-				if($A[22] eq 'present' && $A[19] ne '0'){
-					my $promoterutr_judge = 0;
-#					my $lowth = 0.95;
-#					my $upth = 1.05;
-					
-					if(defined $A[25] && $A[25] =~ /\;/){
-						# ratio_hit; ratio_span; rev_ratio_span; P2Gdist; span_pos0; span_pos1
-						my @tmpA = split(/\;/, $A[25]);
-						if($tmpA[1] && $tmpA[2] && $tmpA[1] ne 'null' && $tmpA[2] ne 'null'){
-							if($lowth <= $tmpA[1] && $lowth <= $tmpA[2] && $tmpA[1] <= $upth && $tmpA[2] <= $upth){
-								$promoterutr_judge++;
-							}
-						}
-					}
-					if(defined $A[27] && $A[27] =~ /\;/){
-						# ratio_hit; ratio_span; rev_ratio_span; P2Gdist; span_pos0; span_pos1
-						my @tmpA = split(/\;/, $A[27]);
-						if($tmpA[1] && $tmpA[2] && $tmpA[1] ne 'null' && $tmpA[2] ne 'null'){
-							if($lowth <= $tmpA[1] && $lowth <= $tmpA[2] && $tmpA[1] <= $upth && $tmpA[2] <= $upth){
-								$promoterutr_judge++;
-							}
-						}
-					}
-					
-					if($promoterutr_judge == 2){
-						$hash->{$A[23]} = 1;
-					}
-					else{
-						$hash->{$A[23]} = -1;
-					}
-				}
-				elsif($A[22] eq 'present but not n-BDBH' && $A[19] ne '0'){
-					my $promoterutr_judge = 0;
-#					my $lowth = 0.95;
-#					my $upth = 1.05;
-					
-					if(defined $A[25] && $A[25] =~ /\;/){
-						# ratio_hit; ratio_span; rev_ratio_span; P2Gdist; span_pos0; span_pos1
-						my @tmpA = split(/\;/, $A[25]);
-						if($tmpA[1] && $tmpA[2] && $tmpA[1] ne 'null' && $tmpA[2] ne 'null'){
-							if($lowth <= $tmpA[1] && $lowth <= $tmpA[2] && $tmpA[1] <= $upth && $tmpA[2] <= $upth){
-								$promoterutr_judge++;
-							}
-						}
-					}
-					if(defined $A[27] && $A[27] =~ /\;/){
-						# ratio_hit; ratio_span; rev_ratio_span; P2Gdist; span_pos0; span_pos1
-						my @tmpA = split(/\;/, $A[27]);
-						if($tmpA[1] && $tmpA[2] && $tmpA[1] ne 'null' && $tmpA[2] ne 'null'){
-							if($lowth <= $tmpA[1] && $lowth <= $tmpA[2] && $tmpA[1] <= $upth && $tmpA[2] <= $upth){
-								$promoterutr_judge++;
-							}
-						}
-					}
-					
-					if($promoterutr_judge == 2){
-						$hash->{$A[23]} = -2;		# -2
-					}
-					else{
-						$hash->{$A[23]} = -1;
-					}
-				}
-			}
-			elsif($j == 1){
-				if($A[22] eq 'present but not n-BDBH' && $A[19] ne '0'){
-					my $promoterutr_judge = 0;
-#					my $lowth = 0.95;
-#					my $upth = 1.05;
-					
-					if(defined $A[25] && $A[25] =~ /\;/){
-						# ratio_hit; ratio_span; rev_ratio_span; P2Gdist; span_pos0; span_pos1
-						my @tmpA = split(/\;/, $A[25]);
-						if($tmpA[1] && $tmpA[2] && $tmpA[1] ne 'null' && $tmpA[2] ne 'null'){
-							if($lowth <= $tmpA[1] && $lowth <= $tmpA[2] && $tmpA[1] <= $upth && $tmpA[2] <= $upth){
-								$promoterutr_judge++;
-							}
-						}
-					}
-					if(defined $A[27] && $A[27] =~ /\;/){
-						# ratio_hit; ratio_span; rev_ratio_span; P2Gdist; span_pos0; span_pos1
-						my @tmpA = split(/\;/, $A[27]);
-						if($tmpA[1] && $tmpA[2] && $tmpA[1] ne 'null' && $tmpA[2] ne 'null'){
-							if($lowth <= $tmpA[1] && $lowth <= $tmpA[2] && $tmpA[1] <= $upth && $tmpA[2] <= $upth){
-								$promoterutr_judge++;
-							}
-						}
-					}
-					
-					if($hash->{$A[23]} && $hash->{$A[23]} == -2){
-						if($promoterutr_judge == 2){
-							$hash->{$A[23]} = 1;		# 1
-						}
-						else{
-							$hash->{$A[23]} = -1;
-						}
-					}
-					else{
-						if($promoterutr_judge == 2){
-							$hash->{$A[23]} = -2;		# -2
-						}
-						else{
-							$hash->{$A[23]} = -1;
-						}
-					}
-				}
-				elsif($A[22] !~ /missing border/ && $A[22] !~ /but not n-BDBH/){			# use all results except 'missing border' status
-					if($A[22] =~ /present/){
-						$hash->{$A[23]} = 1;
-					}
-				}
-			}
-			else{
-				if($A[22] !~ /missing border/){			# use all results except 'missing border' status
-					if($A[22] =~ /present/ || $A[22] =~ /insertion/){
-						$hash->{$A[23]} = 1;
-					}
-				}
-			}
-			$cnt++;
-		}
-	}
-	elsif($status eq 'prev' && $prev_ver eq 'false'){
-		foreach my $line (@L){
-			if($line =~ /directory/ && $line =~ /dbfasta/){
-				next;
-			}
-			
-			my @A = split(/\t/, $line);
-			if($A[22] !~ /missing border/){			# use all results except 'missing border' status
-				$hash->{$A[23]} = 1;
-			}
-			$cnt++;
-		}
-	}
-}
-
-return $hash;
-}
-
-
-#-------------------------------------------------------------------------------
-sub Search_absentJudge{
-my $hash = shift;
-my $genelist = shift;
-my $tmplist = shift;
-
-my $r;
-my $cnt_present = 0;
-my $cnt_absent = 0;
-my $cnt_misproutr = 0;
-if(-e $genelist){
-	print "! reading entry list [$genelist]...\n";
-	open(my $fh, "<", $genelist);
-	my $cnt = 0;
-	while(my $line = <$fh>){
-		$line =~ s/\n//;
-		$line =~ s/\r//;
-		
-		if(! $line || $line =~ /gid/ || $line =~ /total_num_CDS/){
-			next;
-		}
-		
-		my @A = split(/,/, $line);
-		if(! defined $hash->{$A[0]}){
-			$r .= $line."\n";
-			$cnt_absent++;
-		}
-		elsif($hash->{$A[0]} == -1){
-			$r .= $line."\n";
-			$cnt_misproutr++;
-			$cnt_absent++;
-		}
-		elsif($hash->{$A[0]} == -2){
-			$r .= $line."\n";
-			$cnt_absent++;
-		}
-		else{
-			$cnt_present++;
-		}
-		$cnt++;
-	}
-	close $fh;
-	
-	if($cnt_misproutr > 0){
-		print "! previous judge : P=[$cnt_present], other=[$cnt_absent ($cnt_misproutr)]\n";
-	}
-	else{
-		print "! previous judge : P=[$cnt_present], other=[$cnt_absent]\n";
-	}
-}
-
-if($r){
-	open(my $rfh, ">", $tmplist);
-	print $rfh $r;
-	close $rfh;
-}
-
-return $cnt_absent;
-}
-
-
-#----------------------------------------------------------------------
-sub Path2pref{
-my $file = shift;
-
-if($file && $file ne 'null'){
-	my @tmp = split(/\//, $file);
-	my $n = @tmp;
-	$tmp[$n - 1] =~ s/\.fasta//;
-	$tmp[$n - 1] =~ s/\.fa//;
-	return $tmp[$n - 1];
-}
-
-}
-
-
-#----------------------------------------------------------------------
-sub CpFile{
-my $file = shift;
-
-if($file && $file ne 'null'){
-	my @tmp = split(/\//, $file);
-	my $n = @tmp;
-	
-	if(-e $tmp[$n - 1]){
-		system("rm $tmp[$n - 1]");
-	}
-	
-	if(-e $file){
-		system("cp $file ./");
-	}
-	elsif(-e "../$file"){
-		system("cp ../$file ./");
-	}
-	
-	return $tmp[$n - 1];
-}
-
-}
-
-
-#----------------------------------------------------------
-sub ADD{
-my $file = shift;
-my $str = shift;
-
-if($str){
-	open(my $fh, ">>", $file) or die;
-	print $fh $str;
-	close $fh;
-	
-	#print "! output [$file]\n";
-}
-
-}
-
-
-#----------------------------------------------------------
-sub Rm{
-my $file = shift;
-
-if($file && -e $file){
-	system("rm $file");
-}
-
-}
-
-
-#----------------------------------------------------------
-sub SAVE{
-my $file = shift;
-my $str = shift;
-my $mode = shift;
-
-if($str){
-	open(my $fh, ">", $file) or die;
-	print $fh $str;
-	close $fh;
-	
-	if(defined $mode && $mode eq 'v'){
-		print "! output [$file]\n";
-	}
-}
-
-}
-
-
-#----------------------------------------------------------
-sub APPEND{
-my $file = shift;
-my $str = shift;
-
-open(my $fh, ">>", $file) or die;
-print $fh $str;
-close $fh;
-
-#print "! output [$file]\n";
-
-}
-
-
-#-------------------------------------------------------------------------------
-sub Delete{
-my $file = shift;
-
-if(-e $file){
-	system("rm $file");
-}
-
-}
-
-
-#---------------------------------------------------------------------
-sub Search_app2{
-my $hbin = shift;
-my $APP = shift;
-my $hpath = shift;
-my $script_path = shift;
-my $pipeline = shift;
-
-my $tmp = "_Search_app_temp.txt";
-for(my $i = 0; $i < 100; $i++){
-	if(-e $tmp){
-		$tmp = "_Search_app_temp.$i.txt";
-	}
-	if(! -e $tmp){
-		last;
-	}
-}
-
-unless($pipeline){
-	print "! checking PATH of required programs...\n";
-}
-my $hash = {};
-foreach my $app (@{$APP}){
-	my $Bin = $hbin->{$app};
-	if($hpath->{$app} && -e $hpath->{$app}){
-		my @F = glob("$hpath->{$app}/*");
-		foreach my $bin (@{$Bin}){
-			foreach my $f (@F){
-				if($f =~ /$bin/ && $f !~ /\.pl/){
-					$hash->{$bin} = $f;
-				}
-			}
-		}
-	}
-	else{
-		foreach my $bin (@{$Bin}){
-			system("which $bin > $tmp 2>&1");
-			system("which $bin.pl >> $tmp 2>&1");
-			system("find $script_path/bin | grep $bin >> $tmp 2>&1");
-			
-			open(my $fh, "<", $tmp);
-			while(my $line = <$fh>){
-				$line =~ s/\n//;
-				$line =~ s/\r//;
-				
-				if($line && $line =~ /$bin/i && $line !~ /which: no/){
-					if($line =~ /\//){
-						my @D = split(/\//, $line);
-						my $nD = @D;
-						if($bin eq 'blat2hints'){
-							$D[$nD - 1] =~ s/\.pl//;
-							if($D[$nD - 1] eq $bin){
-								$hash->{$bin} = $line;
-							}
-						}
-						else{
-							if($D[$nD - 1] eq $bin){
-								$hash->{$bin} = $line;
-							}
-						}
-					}
-					else{
-						$hash->{$bin} = $line;
-					}
-				}
-			}
-			close $fh;
-			
-			system("rm $tmp");
-		}
-	}
-	
-	foreach my $bin (@{$Bin}){
-		if($hash->{$bin} && -e $hash->{$bin}){
-			unless($pipeline){
-				if($bin !~ /interpro/){
-					print " [$bin] = [$hash->{$bin}] <OK>\n";
-				}
-				elsif($bin =~ /interpro/){
-					my $testcmd = "$hash->{$bin} --version > $tmp";
-					system($testcmd);
-					
-					my $iprver;
-					open(my $fh, "<", $tmp);
-					while(my $line = <$fh>){
-						$line =~ s/\n//;
-						$line =~ s/\r//;
-						
-						if($line && $line =~ /InterProScan version/i){
-							$line =~ s/InterProScan version//;
-							$line =~ s/\s//g;
-							my @tmp2 = split(/\-/, $line);
-							if($tmp2[0] =~ /5\./){
-								$iprver = $tmp2[0];
-							}
-						}
-					}
-					close $fh;
-					
-					system("rm $tmp");
-					
-					if(! $iprver || $iprver !~ /5\./){
-						print " NOT found [$bin], please check PATH\n";
-						$hash->{err} += 1;
-					}
-					elsif($iprver =~ /5\./){
-						print " [$bin] = [$hash->{$bin}] <OK> (version $iprver)\n";
-					}
-				}
-			}
-		}
-		else{
-			print " NOT found [$bin], please check PATH\n";
-			$hash->{err} += 1;
-		}
-	}
-}
-
-return $hash;
-}
-
-
-#----------------------------------------------------------
-sub Check_script_permission{
-my $path = shift;
-my $HOME = shift;
-
-my $tmp = "$HOME/__tmp_cnDB";
-system("ls -all $path > $tmp");
-system("ls -all $path/scripts >> $tmp");
-
-my $judge = 0;
-unless(-e $tmp){
-	print "! error : you don't have write permission in the current directory ...\n";
-	$judge++;
-}
-else{
-	open(my $fh, "<", $tmp);
-	while(my $line = <$fh>){
-		$line =~ s/\n//;
-		$line =~ s/\r//;
-		
-		my @A = split(/\s/, $line);
-		my $n = @A;
-		my $permission = $A[0];
-		my $file = $A[$n - 1];
-		
-		if($permission =~ /d/){
-			next;
-		}
-		elsif($file =~ /\.pl/ || $file =~ /\.pm/ || $file =~ /construct_corenetDB/){
-			if(-e "$path/$file"){
-				$file = "$path/$file";
-			}
-			elsif(-e "$path/scripts/$file"){
-				$file = "$path/scripts/$file";
-			}
-			
-			if($permission !~ /-..x....../){
-				print "! error : change file permissions to executable : [$file ($permission)] ...\n";
-				$judge++;
-			}
-		}
-	}
-	close $fh;
-}
-
-if(-e $tmp){
-	system("rm $tmp");
-}
-
-return $judge;
-}
-
-
-#-------------------------------------------------------------------------------
-sub Read_aliaslist{
-my $file = shift;
-
-print "\n! reading [$file] ...\n";
-open(my $fh, "<", $file) or die;
-my $hash = {};
-while(my $line = <$fh>){
-	$line =~ s/\n//;
-	$line =~ s/\r//;
-	
-	unless($line){
-		next;
-	}
-	elsif($line =~ /prefix/i && $line =~ /seqID/i){
-		next;
-	}
-	my @A = split(/,/, $line);
-	
-	if($A[0] && $A[1] && $A[0] ne $A[1]){
-		if($A[0] =~ /\.fa/ || $A[1] =~ /\.fa/){
-			if(! $hash->{fasta0} && ! $hash->{fasta1}){
-				$hash->{fasta0} = $A[0];
-				$hash->{fasta1} = $A[1];
-				
-				$A[0] =~ s/\.fasta//;
-				$A[1] =~ s/\.fasta//;
-				$A[0] =~ s/\.fa//;
-				$A[1] =~ s/\.fa//;
-				$hash->{prefix0} = $A[0];
-				$hash->{prefix1} = $A[1];
-				print " $A[0] -> $A[1] (fasta)\n";
-			}
-		}
-		else{
-			if(! $hash->{f}{$A[0]} && ! $hash->{r}{$A[1]}){
-				$hash->{f}{$A[0]} = $A[1];
-				$hash->{r}{$A[1]} = $A[0];
-				print " $A[0] -> $A[1]\n";
-			}
-			elsif($hash->{f}{$A[0]}){
-				print "! duplicated ID alias for [$A[0]]\n";
-				$hash->{err} = 1;
-				last;
-			}
-			elsif($hash->{r}{$A[1]}){
-				print "! duplicated ID alias for [$A[1]]\n";
-				$hash->{err} = 1;
-				last;
-			}
-		}
-	}
-}
-close $fh;
-
-return $hash;
-}
-
-
-#-------------------------------------------------------------------------------
-sub Check_IDalias_fasta{
-my $file = shift;
-my $halias = shift;
-my $str = shift;
-
-print "! reading $str refseq [$file]...\n";
-open(my $fh, "<", $file) or die;
-my $hash = {};
-my $cnt = 0;
-my $ID;
-my $seq;
-while(my $line = <$fh>){
-	$line =~ s/\n//;
-	$line =~ s/\r//;
-	
-	unless($line){
-		next;
-	}
-	
-	my @A = split(/\t/, $line);
-	if($line =~ /\>/){
-		if($seq){
-			if($hash->{$ID}){
-				print "! duplicated seq ID : [$ID]\n";
-			}
-			elsif(! $halias->{$ID}){
-				print "! missing ID alias for [$ID]\n";
-				$hash->{err} += 1;
-			}
-			else{
-				my $len = length($seq);
-				$hash->{$ID}{len} = $len;
-			}
-		}
-		
-		$ID = $line;
-		$ID =~ s/\>//;
-		my @tmp = split(/\s/, $ID);
-		$ID = $tmp[0];
-		$seq = "";
-		$cnt++;
-	}
-	else{
-		$line =~ s/\.//g;
-		if($line){
-			$seq .= $line;
-		}
-	}
-}
-close $fh;
-
-if($seq){
-	if($hash->{$ID}){
-		print "! duplicated seq ID : [$ID]\n";
-	}
-	elsif(! $halias->{$ID}){
-		print "! missing ID alias for [$ID]\n";
-		$hash->{err} += 1;
-	}
-	else{
-		my $len = length($seq);
-		$hash->{$ID}{len} = $len;
-	}
-}
-
-print " - [$cnt] sequence ID\n";
-
-return $hash;
-}
-
-
-#-------------------------------------------------------------------------------
-sub Revise_Psl{
-my $file = shift;
-my $halias = shift;
-my $prefix_prev = shift;
-my $prefix_new = shift;
-my $qpref = shift;
-
-open(my $fh, "<", $file) or die;
-my $hash = {};
-my $cnt = 0;
-my $cntr = 0;
-my $ID;
-my $seq;
-while(my $line = <$fh>){
-	$line =~ s/\n//;
-	$line =~ s/\r//;
-	
-	unless($line){
-		next;
-	}
-	my @A = split(/\t/, $line);
-	if(! $halias->{$A[13]}){
-		print "! missing ID alias for [$A[13]]\n";
-		$hash->{err} += 1;
-		last;
-	}
-	else{
-		$A[13] = $halias->{$A[13]};
-		$cnt++;
-	}
-	
-	if($qpref eq $prefix_prev){
-		if(! $halias->{$A[9]}){
-			print "! missing ID alias for [$A[9]]\n";
-			$hash->{err} += 1;
-			last;
-		}
-		else{
-			$A[9] = $halias->{$A[9]};
-			$cntr++;
-		}
-	}
-	
-	$hash->{lines} .= join("\t", @A)."\n";
-}
-close $fh;
-
-if($qpref eq $prefix_prev){
-	print "! [$cnt / $cntr] lines updated in [$file] (*self alignment)\n";
-}
-else{
-	print "! [$cnt] lines updated in [$file]\n";
-}
-
-my $rfile = $file;
-if($file =~ /\//){
-	my @D = split(/\//, $file);
-	my $nD = @D;
-	$rfile = pop(@D);
-	
-	if($rfile =~ /$prefix_prev/){
-		$rfile =~ s/\.psl//;
-		$rfile =~ s/$prefix_prev/$prefix_new/g;
-		$rfile .= "_updated.psl";
-	}
-	else{
-		$rfile =~ s/\.psl//;
-		$rfile .= $prefix_new."_updated.psl";
-	}
-	$rfile = join("/", @D)."/".$rfile;
-}
-else{
-	if($rfile =~ /$prefix_prev/){
-		$rfile =~ s/\.psl//;
-		$rfile =~ s/$prefix_prev/$prefix_new/g;
-		$rfile .= "_updated.psl";
-	}
-	else{
-		$rfile =~ s/\.psl//;
-		$rfile .= $prefix_new."_updated.psl";
-	}
-}
-#print "! update [$file] > [$rfile]\n";
-
-$hash->{updated_psl} = $rfile;
-
-return $hash;
-}
-
-
-#-------------------------------------------------------------------------------
-sub Check_IDalias_gff{
-my $file = shift;
-my $halias = shift;
-my $str = shift;
-
-print "! reading $str Gff [$file]...\n";
-open(my $fh, "<", $file) or die;
-my $hash = {};
-my $cnt = 0;
-my $ID;
-my $seq;
-while(my $line = <$fh>){
-	$line =~ s/\n//;
-	$line =~ s/\r//;
-	
-	unless($line){
-		next;
-	}
-	my @CHAR = split(//, $line);
-	if($CHAR[0] eq '#'){
-		next;
-	}
-	
-	my @A = split(/\t/, $line);
-	if(! $halias->{$A[0]}){
-		print "! missing ID alias for [$A[0]]\n";
-		$hash->{err} += 1;
-		last;
-	}
-	$cnt++;
-}
-close $fh;
-
-return $hash;
-}
-
-
-#-------------------------------------------------------------------------------
-sub ChecksvHeader{
-my $file = shift;
-my $hash = shift;
-
-#print " reading [$file]...\n";
-if(-e $file){
-	open(my $fh, "<", $file) or die;
-	my $cnt = 0;
-	my $neighbor_tlen = "null";
-	while(my $line = <$fh>){
-		$line =~ s/\n//;
-		$line =~ s/\r//;
-		
-		unless($line){
-			next;
-		}
-		if($cnt == 0){
-			$hash->{header} = $line;
-			
-			my @A = split(/\t/, $line);
-			foreach my $val (@A){
-				if($val =~ /\(/ && $val =~ /bp\)/){
-					my @tmp0 = split(/\(/, $val);
-					if($tmp0[1]){
-						my @tmp1 = split(/\)/, $tmp0[1]);
-						if($tmp1[0]){
-							$tmp1[0] =~ s/bp//;
-							$tmp1[0] =~ s/\s//g;
-							if($tmp1[0] =~ /\d/ && $tmp1[0] !~ /\D/){
-								$neighbor_tlen = $tmp1[0];
-								$hash->{neighbor_tlen}{$neighbor_tlen} += 1;
-							}
-						}
-					}
-				}
-			}
-			last;
-		}
-		$cnt++;
-	}
-	close $fh;
-}
-
-return $hash;
-}
-
-
-#-------------------------------------------------------------------------------
-sub Prefix_Gff{
-my $file = shift;
-
-my @PRF = split(/\//, $file);
-my $num_PRF = @PRF;
-my $prefix = $PRF[$num_PRF - 1];
-$prefix =~ s/\.gff3//;
-$prefix =~ s/\.gff//;
-
-return $prefix;
-}
-
-
-#-------------------------------------------------------------------------------
-sub Prefix_fasta{
-my $file = shift;
-
-my @PRF = split(/\//, $file);
-my $num_PRF = @PRF;
-my $prefix = $PRF[$num_PRF - 1];
-$prefix =~ s/\.fasta//;
-$prefix =~ s/\.fa//;
-
-return $prefix;
-}
-
-
-#-------------------------------------------------------------------------------
-sub Delete_gabbage{
-my $str = shift;
-
-my @F = glob("$str");
-if(@F){
-	system("rm $str");
-}
-
-}
-
-
-#-------------------------------------------------------------------------------
-sub SweepFiles{
-my $file = shift;
-
-for(my $r = 0; $r <= 3; $r++){
-	my @F;
-	$F[0] = "./round_$r/".$file;
-	if($file =~ /\.fa/){
-		$F[1] = "./round_$r/blast_BDH/*.fasta.p*";
-		$F[2] = "./round_$r/blast_nBDH/*.fasta.p*";
-	}
-	
-	foreach my $target (@F){
-		my @T = glob("$target");
-		if(@T){
-			foreach my $each_file (@T){
-				if($each_file !~ /rev_/ && $each_file !~ /summary/ && $each_file !~ /specified/ && $each_file !~ /predicted/ && $each_file !~ /BDconfidenthit/ && $each_file !~ /bP_db/){
-					my @tmp = split(/\//, $each_file);
-					my $ntmp = @tmp;
-					if($tmp[$ntmp - 1] =~ /\.tsv/ || $tmp[$ntmp - 1] =~ /\.csv/ || $tmp[$ntmp - 1] =~ /\.psl/ || $tmp[$ntmp - 1] =~ /\.fa/){
-						if(-e $each_file){
-							system("rm $each_file");
-						}
-					}
-				}
-			}
-		}
-	}
-}
-
-}
 
